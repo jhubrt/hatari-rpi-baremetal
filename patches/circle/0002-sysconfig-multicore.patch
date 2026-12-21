@@ -1,0 +1,13 @@
+diff --git a/include/circle/sysconfig.h b/include/circle/sysconfig.h
+index 566e6eb7..32afd0a8 100644
+--- a/include/circle/sysconfig.h
++++ b/include/circle/sysconfig.h
+@@ -155,7 +155,7 @@
+ // single core applications, because this may slow down the system
+ // because multiple cores may compete for bus time without use.
+ 
+-//#define ARM_ALLOW_MULTI_CORE
++#define ARM_ALLOW_MULTI_CORE
+ 
+ #endif
+ 

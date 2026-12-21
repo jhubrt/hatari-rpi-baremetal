@@ -1,0 +1,105 @@
+# Compile l'image dans un conteneur Debian 13 (mêmes paquets que le README) et prépare le
+# contenu d'une carte SD. Sur une étiquette v*, crée en plus une version en brouillon : à
+# essayer sur un vrai Pi avant de la publier à la main.
+name: Build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: # bouton « Run workflow » de l'onglet Actions
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMUTOS_URL: https://downloads.sourceforge.net/project/emutos/emutos/1.4/emutos-256k-1.4.zip
+  EMUTOS_SHA256: aadd90cf0c99925d3f2943149dd51ee4deb6015aefe22ade4a5e6c04fb6f2e9d
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates unzip \
+            git make gcc libc6-dev wget python3 texinfo \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+
+      # après git : sans lui, checkout télécharge une archive, sans les sous-modules
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Submodules, patches and libraries
+        run: |
+          # dossier créé par un autre utilisateur que celui du conteneur
+          git config --global --add safe.directory '*'
+          tools/setup.sh
+
+      - name: Hatari
+        run: |
+          make -C projects/hatari-pi -j"$(nproc)"
+
+      - name: Check the image
+        run: |
+          # au-delà, le Pi s'arrête au démarrage sans message (KERNEL_MAX_SIZE, config/Config2.mk)
+          end=$(arm-none-eabi-nm projects/hatari-pi/kernel8-32.elf | awk '$3 == "_end" { print $1 }')
+          echo "_end = 0x$end (limit 0x808000)"
+          [ -n "$end" ]
+          [ $((0x$end)) -le $((0x808000)) ]
+
+      - name: SD card contents
+        run: |
+          wget -q --tries=3 -O /tmp/emutos.zip "$EMUTOS_URL"
+          echo "$EMUTOS_SHA256  /tmp/emutos.zip" | sha256sum -c
+          unzip -q -o /tmp/emutos.zip -d /tmp/emutos
+          tos=/tmp/emutos/emutos-256k-1.4
+          # version britannique par défaut (50 Hz) ; les autres langues se choisissent avec F12
+          tools/sdcard.sh $tos/etos256uk.img
+          cp $tos/etos256*.img sdcard/data/hatari/
+          mkdir -p sdcard/licences
+          cp COPYING sdcard/licences/
+          cp $tos/doc/license.txt sdcard/licences/EmuTOS.txt
+          cp $tos/doc/authors.txt sdcard/licences/EmuTOS-authors.txt
+          cp README.md sdcard/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hatari-pi3-sdcard
+          path: sdcard/
+          if-no-files-found: error
+
+  # seule tâche qui a le droit d'écrire dans le dépôt ; elle ne compile rien
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: hatari-pi3-sdcard
+          path: sdcard
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          zip=hatari-pi3-$TAG.zip
+          (cd sdcard && zip -q -r "../$zip" .)
+          sha256sum "$zip" > "$zip.sha256"
+          gh release create "$TAG" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
+            --draft --title "$TAG" \
+            --notes "Unzip at the root of an SD card (FAT32, MBR partition table). See README.md."

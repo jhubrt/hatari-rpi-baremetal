@@ -1,0 +1,64 @@
+diff --git a/src/includes/statusbar.h b/src/includes/statusbar.h
+index 9b7ec46f..07c0734a 100644
+--- a/src/includes/statusbar.h
++++ b/src/includes/statusbar.h
+@@ -39,4 +39,11 @@ extern void Statusbar_OverlayBackup(SDL_Surface *screen);
+ extern SDL_Rect* Statusbar_Update(SDL_Surface *screen, bool do_update);
+ extern void Statusbar_OverlayRestore(SDL_Surface *screen);
+ 
++#ifdef STATUSBAR_STATE_API
++/* rpi-baremetal : statusbar state, for a statusbar drawn by the host */
++extern drive_led_t Statusbar_GetLedState(drive_index_t drive, Uint32 ticks);
++extern const char *Statusbar_GetMessage(Uint32 ticks);
++extern void Statusbar_GetJoysticksText(char *buf);
++#endif
++
+ #endif /* HATARI_STATUSBAR_H */
+diff --git a/src/statusbar.c b/src/statusbar.c
+index 89ca3a9d..2b5421ba 100644
+--- a/src/statusbar.c
++++ b/src/statusbar.c
+@@ -258,6 +258,43 @@ static void Statusbar_JoysticksGetText ( char *buf )
+ 
+ 
+ 
++#ifdef STATUSBAR_STATE_API
++/*-----------------------------------------------------------------------*/
++/**
++ * rpi-baremetal : state for a statusbar drawn by the host
++ * (same expiry rules as Statusbar_Update() / Statusbar_ShowMessage())
++ */
++drive_led_t Statusbar_GetLedState(drive_index_t drive, Uint32 ticks)
++{
++	if (Led[drive].expire && Led[drive].expire < ticks)
++		Led[drive].state = LED_STATE_OFF;
++	return Led[drive].state;
++}
++
++const char *Statusbar_GetMessage(Uint32 ticks)
++{
++	msg_item_t *next;
++
++	if (MessageList->shown && MessageList->expire && MessageList->expire <= ticks)
++	{
++		assert(MessageList->next); /* last message never expires */
++		next = MessageList->next;
++		free(MessageList);
++		MessageList = next;
++	}
++	MessageList->shown = true;
++	if (MessageList->timeout && !MessageList->expire)
++		MessageList->expire = ticks + MessageList->timeout;
++	return MessageList->msg;
++}
++
++void Statusbar_GetJoysticksText(char *buf)
++{
++	Statusbar_JoysticksGetText(buf);
++}
++#endif
++
++
+ /*-----------------------------------------------------------------------*/
+ /**
+  * Set overlay led size/pos on given screen to internal Rect

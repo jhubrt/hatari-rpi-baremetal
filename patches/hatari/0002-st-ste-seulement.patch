@@ -1,0 +1,191 @@
+diff --git a/src/configuration.c b/src/configuration.c
+index 50f66723..264bd849 100644
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -900,11 +900,59 @@ void Configuration_SetDefault(void)
+  * Copy details from configuration structure into global variables for system,
+  * clean file names, etc...  Called from main.c and dialog.c files.
+  */
++#ifdef MACHINES_ST_STE_ONLY
++/**
++ * rpi-baremetal (patches/hatari) : only the ST and STE with a 68000 at 8 MHz
++ * are built in. Any other machine or CPU setting (from the command line, a
++ * configuration file or the GUI) is brought back to the closest ST / STE.
++ */
++static void Configuration_RestrictToStSte(void)
++{
++	CNF_SYSTEM *sys = &ConfigureParams.System;
++	bool changed = false;
++
++	switch (sys->nMachineType)
++	{
++	case MACHINE_ST:
++	case MACHINE_STE:
++		break;
++	case MACHINE_MEGA_ST:
++		sys->nMachineType = MACHINE_ST;
++		changed = true;
++		break;
++	default:	/* Mega STE, TT, Falcon */
++		sys->nMachineType = MACHINE_STE;
++		changed = true;
++		break;
++	}
++
++	if (sys->nCpuLevel != 0 || sys->nCpuFreq != 8 || sys->n_FPUType != FPU_NONE
++	    || sys->bMMU || !sys->bAddressSpace24 || sys->nDSPType != DSP_TYPE_NONE)
++	{
++		changed = true;
++	}
++	sys->nCpuLevel = 0;
++	sys->nCpuFreq = 8;
++	sys->n_FPUType = FPU_NONE;
++	sys->bMMU = false;
++	sys->bAddressSpace24 = true;	/* (bCpuDataCache : 68030 and later only) */
++	sys->nDSPType = DSP_TYPE_NONE;
++
++	if (changed)
++		Log_Printf(LOG_WARN, "Only ST and STE with a 68000 at 8 MHz are available: using %s\n",
++			   sys->nMachineType == MACHINE_ST ? "ST" : "STE");
++}
++#endif
++
+ void Configuration_Apply(bool bReset)
+ {
+ 	int i;
+ 	int size;
+ 
++#ifdef MACHINES_ST_STE_ONLY
++	Configuration_RestrictToStSte();
++#endif
++
+ 	if (bReset)
+ 	{
+ 		/* Set resolution change */
+diff --git a/src/gui-sdl/dlgCpu.c b/src/gui-sdl/dlgCpu.c
+index 77991e5e..9c94c534 100644
+--- a/src/gui-sdl/dlgCpu.c
++++ b/src/gui-sdl/dlgCpu.c
+@@ -40,6 +40,36 @@ static SGOBJ cpudlg[] =
+ 
+ 	{ SGBOX, 0, 0, 2,3, 12,8, NULL },
+ 	{ SGTEXT, 0, 0, 3,3, 9,1, "CPU type:" },
++#ifdef MACHINES_ST_STE_ONLY	/* rpi-baremetal : only a 68000 at 8 MHz without FPU is built in */
++	{ SGRADIOBUT, 0, 0, 3, 5, 7,1, "680_00" },
++	{ SGTEXT, 0, 0, 3,6, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,7, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,8, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,9, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,10, 0,1, "" },
++
++	{ SGBOX, 0, 0, 16,3, 12,8, NULL },
++	{ SGTEXT, 0, 0, 17,3, 10,1, "CPU clock:" },
++	{ SGRADIOBUT, 0, 0, 17,5, 8,1, " _8 Mhz" },
++	{ SGTEXT, 0, 0, 17,6, 0,1, "" },
++	{ SGTEXT, 0, 0, 17,7, 0,1, "" },
++
++	{ SGBOX, 0, 0, 30,3, 12,8, NULL },
++	{ SGTEXT, 0, 0, 31,3, 4,1, "FPU:" },
++	{ SGRADIOBUT, 0, 0, 31,5, 6,1, "_None" },
++	{ SGTEXT, 0, 0, 31,6, 0,1, "" },
++	{ SGTEXT, 0, 0, 31,7, 0,1, "" },
++	{ SGTEXT, 0, 0, 31,8, 0,1, "" },
++
++	{ SGBOX, 0, 0, 2,12, 40,10, NULL },
++	{ SGTEXT, 0, 0, 9,12, 24,1, "CPU emulation parameters" },
++	{ SGCHECKBOX, 0, 0, 3,14, 21,1, "_Prefetch emulation*" },
++	{ SGCHECKBOX, 0, 0, 3,15, 35,1, "_Cycle-exact emulation*" },
++	{ SGTEXT, 0, 0, 3,16, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,17, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,18, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,19, 0,1, "" },
++#else
+ 	{ SGRADIOBUT, 0, 0, 3, 5, 7,1, "680_00" },
+ 	{ SGRADIOBUT, 0, 0, 3, 6, 7,1, "680_10" },
+ 	{ SGRADIOBUT, 0, 0, 3, 7, 7,1, "680_20" },
+@@ -68,6 +98,7 @@ static SGOBJ cpudlg[] =
+ 	{ SGCHECKBOX, 0, 0, 3,17, 16,1, "_MMU emulation*" },
+ 	{ SGCHECKBOX, 0, 0, 3,18, 20,1, "24-bit _addressing" },
+ 	{ SGCHECKBOX, 0, 0, 3,19, 26,1, "Accurate _FPU emulation*" },
++#endif
+ 	{ SGTEXT, 0, 0, 3,21, 20,1, "* Uses more host CPU" },
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 13,23, 19,1, "Back to main menu" },
+diff --git a/src/gui-sdl/dlgSystem.c b/src/gui-sdl/dlgSystem.c
+index aa097b92..305f66bb 100644
+--- a/src/gui-sdl/dlgSystem.c
++++ b/src/gui-sdl/dlgSystem.c
+@@ -41,11 +41,20 @@ static SGOBJ systemdlg[] =
+ 	{ SGBOX, 0, 0, 2,3, 15,8, NULL },
+ 	{ SGTEXT, 0, 0, 3,3, 13,1, "Machine type:" },
+ 	{ SGRADIOBUT, 0, 0, 3,5, 4,1, "_ST" },
++#ifdef MACHINES_ST_STE_ONLY	/* rpi-baremetal : other machines are not built in */
++	/* radio buttons of a group must be adjacent objects (see SDLGui_SelectRadioObject) */
++	{ SGRADIOBUT, 0, 0, 3,6, 5,1, "ST_E" },
++	{ SGTEXT, 0, 0, 3,7, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,8, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,9, 0,1, "" },
++	{ SGTEXT, 0, 0, 3,10, 0,1, "" },
++#else
+ 	{ SGRADIOBUT, 0, 0, 3,6, 9,1, "Meg_a ST" },
+ 	{ SGRADIOBUT, 0, 0, 3,7, 5,1, "ST_E" },
+ 	{ SGRADIOBUT, 0, 0, 3,8, 10,1, "Me_ga STE" },
+ 	{ SGRADIOBUT, 0, 0, 3,9, 4,1, "_TT" },
+ 	{ SGRADIOBUT, 0, 0, 3,10, 8,1, "_Falcon" },
++#endif
+ 
+ 	{ SGBOX, 0, 0, 18,3, 15,8, NULL },
+ 	{ SGTEXT, 0, 0, 19,3, 13,1, "Video timing:" },
+@@ -55,11 +64,19 @@ static SGOBJ systemdlg[] =
+ 	{ SGRADIOBUT, 0, 0, 19,8, 12,1, "Wakestate_3" },
+ 	{ SGRADIOBUT, 0, 0, 19,9, 12,1, "Wakestate_4" },
+ 
++#ifdef MACHINES_ST_STE_ONLY	/* rpi-baremetal : no DSP (state kept in the hidden objects) */
++	{ SGTEXT, 0, 0, 34,3, 0,1, "" },
++	{ SGTEXT, 0, 0, 35,3, 0,1, "" },
++	{ SGTEXT, 0, 0, 35,5, 0,1, "" },
++	{ SGTEXT, 0, 0, 35,6, 0,1, "" },
++	{ SGTEXT, 0, 0, 35,7, 0,1, "" },
++#else
+ 	{ SGBOX, 0, 0, 34,3, 14,8, NULL },
+ 	{ SGTEXT, 0, 0, 35,3, 12,1, "Falcon DSP:" },
+ 	{ SGRADIOBUT, 0, 0, 35,5, 6,1, "_None" },
+ 	{ SGRADIOBUT, 0, 0, 35,6, 7,1, "Dumm_y" },
+ 	{ SGRADIOBUT, 0, 0, 35,7, 6,1, "Ful_l" },
++#endif
+ 
+ 	{ SGCHECKBOX, 0, 0, 3,12, 20,1, "_Blitter in ST mode" },
+ 	{ SGCHECKBOX, 0, 0, 3,13, 15,1, "Patch Timer-_D" },
+@@ -86,7 +103,12 @@ void DlgSystem_Main(void)
+ 	{
+ 		systemdlg[i].state &= ~SG_SELECTED;
+ 	}
++#ifdef MACHINES_ST_STE_ONLY
++	/* ST radio button at DLGSYS_ST, STE just after it */
++	systemdlg[DLGSYS_ST + (ConfigureParams.System.nMachineType == MACHINE_STE)].state |= SG_SELECTED;
++#else
+ 	systemdlg[DLGSYS_ST + ConfigureParams.System.nMachineType].state |= SG_SELECTED;
++#endif
+ 
+ 
+ 	/* DSP mode: */
+@@ -131,6 +153,11 @@ void DlgSystem_Main(void)
+ 
+ 	/* Read values from dialog: */
+ 
++#ifdef MACHINES_ST_STE_ONLY
++	(void) mti;
++	ConfigureParams.System.nMachineType =
++		systemdlg[DLGSYS_ST + 1].state & SG_SELECTED ? MACHINE_STE : MACHINE_ST;
++#else
+ 	for (mti = MACHINE_ST; mti <= MACHINE_FALCON; mti++)
+ 	{
+ 		if (systemdlg[mti + DLGSYS_ST].state&SG_SELECTED)
+@@ -139,6 +166,7 @@ void DlgSystem_Main(void)
+ 			break;
+ 		}
+ 	}
++#endif
+ 
+ 	if (systemdlg[DLGSYS_DSPOFF].state & SG_SELECTED)
+ 		ConfigureParams.System.nDSPType = DSP_TYPE_NONE;

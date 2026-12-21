@@ -1,0 +1,296 @@
+diff --git a/src/configuration.c b/src/configuration.c
+index 3fbf66d..aa10d0c 100644
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -942,6 +942,19 @@ static void Configuration_RestrictToStSte(void)
+ 	sys->bAddressSpace24 = true;	/* (bCpuDataCache : 68030 and later only) */
+ 	sys->nDSPType = DSP_TYPE_NONE;
+ 
++#ifdef GUI_HIDE_UNUSED
++	/* settings hidden in the dialogs (SGUNUSED) : no effect, or not available here */
++	sys->bPatchTimerD = false;		/* see TIMERD_SKIP_UNUSED */
++	ConfigureParams.Memory.TTRamSize_KB = 0;
++	ConfigureParams.Sound.bEnableSoundSync = false;
++	if (ConfigureParams.DiskImage.nWriteProtection == WRITEPROT_AUTO)
++		ConfigureParams.DiskImage.nWriteProtection = WRITEPROT_ON;	/* same effect */
++	if (ConfigureParams.Screen.ScreenShotFormat != SCREEN_SNAPSHOT_XIMG)
++		ConfigureParams.Screen.ScreenShotFormat = SCREEN_SNAPSHOT_NEO;	/* no PNG, BMP */
++	for (int i = 0; i < MAX_SCSI_DEVS; i++)
++		ConfigureParams.Scsi[i].bUseDevice = false;	/* TT and Falcon only */
++#endif
++
+ 	if (changed)
+ 		Log_Printf(LOG_WARN, "Only ST and STE with a 68000 at 8 MHz are available: using %s\n",
+ 			   sys->nMachineType == MACHINE_ST ? "ST" : "STE");
+diff --git a/src/gui-sdl/dlgFloppy.c b/src/gui-sdl/dlgFloppy.c
+index 617511f..9ffbaa3 100644
+--- a/src/gui-sdl/dlgFloppy.c
++++ b/src/gui-sdl/dlgFloppy.c
+@@ -67,7 +67,7 @@ static SGOBJ floppydlg[] =
+ 	{ SGTEXT, 0, 0, 2,16, 17,1, "Write protection:" },
+ 	{ SGRADIOBUT, 0, 0, 21,16,  5,1, "_Off" },
+ 	{ SGRADIOBUT, 0, 0, 28,16,  4,1, "O_n" },
+-	{ SGRADIOBUT, 0, 0, 34,16,  6,1, "A_uto" },
++	SGUNUSED({ SGRADIOBUT, 0, 0, 34,16,  6,1, "A_uto" }),
+ 	{ SGBUTTON, SG_DEFAULT, 0, 22,18, 20,1, "Back to main menu" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }
+ };
+diff --git a/src/gui-sdl/dlgHalt.c b/src/gui-sdl/dlgHalt.c
+index 9e26ef0..d983945 100644
+--- a/src/gui-sdl/dlgHalt.c
++++ b/src/gui-sdl/dlgHalt.c
+@@ -31,7 +31,7 @@ static SGOBJ haltdlg[] = {
+ 	{ SGTEXT, 0, 0, 2,1, 48,1, DLGHALT_MSG },
+ 	{ SGBUTTON, SG_DEFAULT, 0,  6,3, 12,1, "_Warm reset" },
+ 	{ SGBUTTON, 0,          0,  6,5, 12,1, "_Cold reset" },
+-	{ SGBUTTON, 0,          0, 28,3, 18,1, "Console _debugger" },
++	SGUNUSED({ SGBUTTON, 0,          0, 28,3, 18,1, "Console _debugger" }),
+ 	{ SGBUTTON, SG_CANCEL,  0, 28,5, 18,1, "_Quit Hatari" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }
+ };
+diff --git a/src/gui-sdl/dlgHardDisk.c b/src/gui-sdl/dlgHardDisk.c
+index 506948b..9a3572c 100644
+--- a/src/gui-sdl/dlgHardDisk.c
++++ b/src/gui-sdl/dlgHardDisk.c
+@@ -70,13 +70,13 @@ static SGOBJ diskdlg[] =
+ 
+ 	{ SGBOX, 0, 0, 1,6, 62,2, NULL },
+ 	{ SGBOX, 0, 0, 1,6, 62,1, NULL },
+-	{ SGBUTTON, 0, 0,  1,6, 3,1, "\x04" },
+-	{ SGTEXT, 0, 0, 5,6, 9,1, "SCSI HD" },
+-	{ SGTEXT, 0, 0, 13,6, 1,1, scsi_id_txt },
+-	{ SGBUTTON, 0, 0, 15,6, 3,1, "\x03" },
+-	{ SGBUTTON, 0, 0, 47,6, 7,1, "Eje_ct" },
+-	{ SGBUTTON, 0, 0, 55,6, 8,1, "Bro_wse" },
+-	{ SGTEXT, 0, 0, 2,7, 60,1, dlgname_scsi },
++	SGUNUSED({ SGBUTTON, 0, 0,  1,6, 3,1, "\x04" }),
++	SGUNUSED({ SGTEXT, 0, 0, 5,6, 9,1, "SCSI HD" }),
++	SGUNUSED({ SGTEXT, 0, 0, 13,6, 1,1, scsi_id_txt }),
++	SGUNUSED({ SGBUTTON, 0, 0, 15,6, 3,1, "\x03" }),
++	SGUNUSED({ SGBUTTON, 0, 0, 47,6, 7,1, "Eje_ct" }),
++	SGUNUSED({ SGBUTTON, 0, 0, 55,6, 8,1, "Bro_wse" }),
++	SGUNUSED({ SGTEXT, 0, 0, 2,7, 60,1, dlgname_scsi }),
+ 
+ 	{ SGBOX, 0, 0, 1,9, 62,2, NULL },
+ 	{ SGBOX, 0, 0, 1,9, 62,1, NULL },
+diff --git a/src/gui-sdl/dlgJoystick.c b/src/gui-sdl/dlgJoystick.c
+index 43a3f26..8430f9f 100644
+--- a/src/gui-sdl/dlgJoystick.c
++++ b/src/gui-sdl/dlgJoystick.c
+@@ -48,19 +48,19 @@ static SGOBJ joydlg[] =
+ 
+ 	{ SGRADIOBUT, 0, 0, 2,5, 10,1, "_disabled" },
+ 	{ SGRADIOBUT, 0, 0, 2,7, 14,1, "use _keyboard" },
+-	{ SGRADIOBUT, 0, 0, 2,9, 20,1, "use real _joystick:" },
++	SGUNUSED({ SGRADIOBUT, 0, 0, 2,9, 20,1, "use real _joystick:" }),
+ 
+-	{ SGBOX, 0, 0, 5,11, 24,1, NULL },
+-	{ SGTEXT, 0, 0, 6,11, 22,1, sSdlStickName },
+-	{ SGBUTTON, 0, 0,  4,11, 1,1, "\x04", SG_SHORTCUT_UP },
+-	{ SGBUTTON, 0, 0, 29,11, 1,1, "\x03", SG_SHORTCUT_DOWN },
++	SGUNUSED({ SGBOX, 0, 0, 5,11, 24,1, NULL }),
++	SGUNUSED({ SGTEXT, 0, 0, 6,11, 22,1, sSdlStickName }),
++	SGUNUSED({ SGBUTTON, 0, 0,  4,11, 1,1, "\x04", SG_SHORTCUT_UP }),
++	SGUNUSED({ SGBUTTON, 0, 0, 29,11, 1,1, "\x03", SG_SHORTCUT_DOWN }),
+ 
+ 	{ SGCHECKBOX, 0, 0, 2,13, 17,1, "Enable _autofire" },
+ 
+-	{ SGTEXT, 0, 0, 4,15, 9,1, "Button 2:" },
+-	{ SGRADIOBUT, 0, 0, 2,16, 10,1, "_space key" },
+-	{ SGRADIOBUT, 0, 0, 15,16, 10,1, "_up / jump" },
+-	{ SGBUTTON, 0, 0, 4,18, 24,1, "Re_map joystick buttons" },
++	SGUNUSED({ SGTEXT, 0, 0, 4,15, 9,1, "Button 2:" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 2,16, 10,1, "_space key" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 15,16, 10,1, "_up / jump" }),
++	SGUNUSED({ SGBUTTON, 0, 0, 4,18, 24,1, "Re_map joystick buttons" }),
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 6,21, 20,1, "Back to main menu" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }
+diff --git a/src/gui-sdl/dlgKeyboard.c b/src/gui-sdl/dlgKeyboard.c
+index 42c5036..65d7be0 100644
+--- a/src/gui-sdl/dlgKeyboard.c
++++ b/src/gui-sdl/dlgKeyboard.c
+@@ -41,9 +41,9 @@ static SGOBJ keyboarddlg[] =
+ 	{ SGTEXT, 0, 0, 16,1, 14,1, "Keyboard setup" },
+ 
+ 	{ SGBOX, 0, 0, 1,3, 44,7, NULL },
+-	{ SGTEXT, 0, 0, 2,3, 17,1, "Keyboard mapping:" },
+-	{ SGRADIOBUT, 0, 0,  4,5, 10,1, "_Symbolic" },
+-	{ SGRADIOBUT, 0, 0, 17,5, 10,1, "S_cancode" },
++	SGUNUSED({ SGTEXT, 0, 0, 2,3, 17,1, "Keyboard mapping:" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0,  4,5, 10,1, "_Symbolic" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 17,5, 10,1, "S_cancode" }),
+ 	{ SGBUTTON, 0, 0, 36,5, 8,1, "Cle_ar" },
+ 	{ SGTEXT, 0, 0, 2,7, 13,1, "Mapping file:" },
+ 	{ SGTEXT, 0, 0, 2,8, 42,1, NULL },
+diff --git a/src/gui-sdl/dlgMemory.c b/src/gui-sdl/dlgMemory.c
+index 6488239..93af477 100644
+--- a/src/gui-sdl/dlgMemory.c
++++ b/src/gui-sdl/dlgMemory.c
+@@ -60,11 +60,11 @@ static SGOBJ memorydlg[] =
+ 	{ SGRADIOBUT, 0, 0, 29,4, 9,1, " _8 MiB" },
+ 	{ SGRADIOBUT, 0, 0, 29,5, 9,1, "1_0 MiB" },
+ 	{ SGRADIOBUT, 0, 0, 29,6, 9,1, "14 _MiB" },
+-	{ SGTEXT,     0, 0,  4,9,12,1, "TT-RAM size:" },
+-	{ SGBUTTON,   0, 0, 18,9, 1,1, "\x04", SG_SHORTCUT_LEFT },
+-	{ SGTEXT,     0, 0, 20,9, 4,1, sTTRamSize },
+-	{ SGBUTTON,   0, 0, 25,9, 1,1, "\x03", SG_SHORTCUT_RIGHT },
+-	{ SGTEXT,     0, 0, 27,9,12,1, "MiB" },
++	SGUNUSED({ SGTEXT,     0, 0,  4,9,12,1, "TT-RAM size:" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 18,9, 1,1, "\x04", SG_SHORTCUT_LEFT }),
++	SGUNUSED({ SGTEXT,     0, 0, 20,9, 4,1, sTTRamSize }),
++	SGUNUSED({ SGBUTTON,   0, 0, 25,9, 1,1, "\x03", SG_SHORTCUT_RIGHT }),
++	SGUNUSED({ SGTEXT,     0, 0, 27,9,12,1, "MiB" }),
+ 
+ 	{ SGBOX,      0, 0,  1,12, 38,10, NULL },
+ 	{ SGTEXT,     0, 0, 12,13, 17,1, "Memory state save" },
+diff --git a/src/gui-sdl/dlgScreen.c b/src/gui-sdl/dlgScreen.c
+index 3181e0c..2105eef 100644
+--- a/src/gui-sdl/dlgScreen.c
++++ b/src/gui-sdl/dlgScreen.c
+@@ -144,45 +144,45 @@ static SGOBJ windowdlg[] =
+ 	{ SGBOX, 0, 0, 0,0, 52,24, NULL },
+ 	{ SGBOX,      0, 0,  1,1, 50,10, NULL },
+ 	{ SGTEXT,     0, 0,  4,2, 20,1, "Hatari screen options" },
+-	{ SGCHECKBOX, 0, 0,  4,4, 12,1, "_Fullscreen" },
++	SGUNUSED({ SGCHECKBOX, 0, 0,  4,4, 12,1, "_Fullscreen" }),
+ 	{ SGTEXT,     0, 0,  4,6, 12,1, "Indicators:" },
+ 	{ SGRADIOBUT, 0, 0,  6,7, 11,1, "Status_bar" },
+ 	{ SGRADIOBUT, 0, 0,  6,8, 11,1, "Drive _led" },
+ 	{ SGRADIOBUT, 0, 0,  6,9,  6,1, "_None" },
+-	{ SGTEXT,     0, 0, 19,4, 12,1, "Frame skip:" },
+-	{ SGRADIOBUT, 0, 0, 21,5,  5,1, "_Off" },
+-	{ SGRADIOBUT, 0, 0, 21,6,  3,1, "_1" },
+-	{ SGRADIOBUT, 0, 0, 21,7,  3,1, "_2" },
+-	{ SGRADIOBUT, 0, 0, 21,8,  3,1, "_4" },
+-	{ SGRADIOBUT, 0, 0, 21,9,  6,1, "_Auto" },
+-	{ SGTEXT,     0, 0, 35,4, 10,1, "resolution" },
+-	{ SGTEXT,     0, 0, 35,5, 13,1, "in fullscreen" },
++	SGUNUSED({ SGTEXT,     0, 0, 19,4, 12,1, "Frame skip:" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,5,  5,1, "_Off" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,6,  3,1, "_1" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,7,  3,1, "_2" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,8,  3,1, "_4" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,9,  6,1, "_Auto" }),
++	SGUNUSED({ SGTEXT,     0, 0, 35,4, 10,1, "resolution" }),
++	SGUNUSED({ SGTEXT,     0, 0, 35,5, 13,1, "in fullscreen" }),
+ 	{ SGTEXT,     0, 0, 33,2,  1,1, "" },
+-	{ SGCHECKBOX, 0, 0, 33,3, 14,1, "_Keep desktop" },
+-	{ SGTEXT,     0, 0, 33,7, 15,1, "Max zoomed win:" },
+-	{ SGBUTTON,   0, 0, 35,8,  1,1, "\x04", SG_SHORTCUT_LEFT },
+-	{ SGTEXT,     0, 0, 37,8,  4,1, sMaxWidth },
+-	{ SGBUTTON,   0, 0, 43,8,  1,1, "\x03", SG_SHORTCUT_RIGHT },
+-	{ SGTEXT,     0, 0, 33,9,  1,1, "x" },
+-	{ SGBUTTON,   0, 0, 35,9,  1,1, "\x04", SG_SHORTCUT_UP },
+-	{ SGTEXT,     0, 0, 37,9,  4,1, sMaxHeight },
+-	{ SGBUTTON,   0, 0, 43,9,  1,1, "\x03", SG_SHORTCUT_DOWN },
++	SGUNUSED({ SGCHECKBOX, 0, 0, 33,3, 14,1, "_Keep desktop" }),
++	SGUNUSED({ SGTEXT,     0, 0, 33,7, 15,1, "Max zoomed win:" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 35,8,  1,1, "\x04", SG_SHORTCUT_LEFT }),
++	SGUNUSED({ SGTEXT,     0, 0, 37,8,  4,1, sMaxWidth }),
++	SGUNUSED({ SGBUTTON,   0, 0, 43,8,  1,1, "\x03", SG_SHORTCUT_RIGHT }),
++	SGUNUSED({ SGTEXT,     0, 0, 33,9,  1,1, "x" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 35,9,  1,1, "\x04", SG_SHORTCUT_UP }),
++	SGUNUSED({ SGTEXT,     0, 0, 37,9,  4,1, sMaxHeight }),
++	SGUNUSED({ SGBUTTON,   0, 0, 43,9,  1,1, "\x03", SG_SHORTCUT_DOWN }),
+ 
+ 	{ SGBOX,      0, 0,  1,12, 50,7, NULL },
+ 	{ SGBUTTON,   0, 0,  4,13, 14,1, "_Screenshot" },
+-	{ SGRADIOBUT, 0, 0, 21,13,  5,1, "PNG" },
+-	{ SGRADIOBUT, 0, 0, 27,13,  5,1, "BMP" },
++	SGUNUSED({ SGRADIOBUT, 0, 0, 21,13,  5,1, "PNG" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 27,13,  5,1, "BMP" }),
+ 	{ SGRADIOBUT, 0, 0, 33,13,  5,1, "NEO" },
+ 	{ SGRADIOBUT, 0, 0, 39,13,  5,1, "XIMG" },
+ 	{ SGBUTTON,   0, 0,  4,15, 14,1, "Directory:" },
+ 	{ SGTEXT,     0, 0, 21,15, sizeof(sScreenShotDir)-1,1, sScreenShotDir },
+-	{ SGBUTTON,   0, 0,  4,17, 14,1, NULL },      /* Record text set later */
+-	{ SGCHECKBOX, 0, 0, 21,17, 16,1, "_Crop statusbar" },
++	SGUNUSED({ SGBUTTON,   0, 0,  4,17, 14,1, NULL }),      /* Record text set later */
++	SGUNUSED({ SGCHECKBOX, 0, 0, 21,17, 16,1, "_Crop statusbar" }),
+ 
+-	{ SGTEXT,     0, 0,  4,20, 12,1, "SDL2:" },
+-	{ SGCHECKBOX, 0, 0, 12,20, 20,1, "GPU scal_ing" },
+-	{ SGCHECKBOX, 0, 0, 27,20, 20,1, "Resi_zable" },
+-	{ SGCHECKBOX, 0, 0, 40,20, 11,1, "_VSync" },
++	SGUNUSED({ SGTEXT,     0, 0,  4,20, 12,1, "SDL2:" }),
++	SGUNUSED({ SGCHECKBOX, 0, 0, 12,20, 20,1, "GPU scal_ing" }),
++	SGUNUSED({ SGCHECKBOX, 0, 0, 27,20, 20,1, "Resi_zable" }),
++	SGUNUSED({ SGCHECKBOX, 0, 0, 40,20, 11,1, "_VSync" }),
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 17,22, 20,1, "Back to main menu" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }
+@@ -449,10 +449,12 @@ void Dialog_WindowDlg(void)
+ 	else
+ 		windowdlg[DLGSCRN_CROP].state &= ~SG_SELECTED;
+ 
++#ifndef GUI_HIDE_UNUSED	/* hidden object : keep its empty text */
+ 	if (Avi_AreWeRecording())
+ 		windowdlg[DLGSCRN_RECANIM].txt = RECORD_STOP;
+ 	else
+ 		windowdlg[DLGSCRN_RECANIM].txt = RECORD_START;
++#endif
+ 
+ 	/* SDL2 options */
+ 	if (ConfigureParams.Screen.bResizable)
+diff --git a/src/gui-sdl/dlgSound.c b/src/gui-sdl/dlgSound.c
+index cf84456..8457b4a 100644
+--- a/src/gui-sdl/dlgSound.c
++++ b/src/gui-sdl/dlgSound.c
+@@ -44,7 +44,7 @@ static SGOBJ sounddlg[] =
+ 	{ SGBOX,      0,0,  1, 1, 38,13, NULL },
+ 	{ SGTEXT,     0,0,  4, 2,  5,1, "SOUND" },
+ 	{ SGCHECKBOX, 0,0, 13, 2,  9,1, "_Enabled" },
+-	{ SGCHECKBOX, 0,0, 25, 2, 13,1, "Syn_chronize" },
++	SGUNUSED({ SGCHECKBOX, 0,0, 25, 2, 13,1, "Syn_chronize" }),
+ 
+ 	{ SGTEXT,     0,0,  4, 4, 17,1, "Playback quality:" },
+ 	{ SGRADIOBUT, 0,0,  2, 6, 10,1, "11_025 Hz" },
+diff --git a/src/gui-sdl/dlgSystem.c b/src/gui-sdl/dlgSystem.c
+index 305f66b..b13ba58 100644
+--- a/src/gui-sdl/dlgSystem.c
++++ b/src/gui-sdl/dlgSystem.c
+@@ -79,7 +79,7 @@ static SGOBJ systemdlg[] =
+ #endif
+ 
+ 	{ SGCHECKBOX, 0, 0, 3,12, 20,1, "_Blitter in ST mode" },
+-	{ SGCHECKBOX, 0, 0, 3,13, 15,1, "Patch Timer-_D" },
++	SGUNUSED({ SGCHECKBOX, 0, 0, 3,13, 15,1, "Patch Timer-_D" }),
+ 	{ SGCHECKBOX, 0, 0, 3,14, 39,1, "Boot faster by _patching TOS & sysvars" },
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 16,16, 20,1, "Back to main menu" },
+diff --git a/src/includes/sdlgui.h b/src/includes/sdlgui.h
+index 4673433..620f3a5 100644
+--- a/src/includes/sdlgui.h
++++ b/src/includes/sdlgui.h
+@@ -72,6 +72,14 @@ typedef struct
+   int shortcut;         /* shortcut key */
+ }  SGOBJ;
+ 
++/* rpi-baremetal : dialog object without any effect in this build. Replaced by an
++ * empty text, so that the indexes of the other objects (and its state) are kept */
++#ifdef GUI_HIDE_UNUSED
++#define SGUNUSED(...)	{ SGTEXT, 0, 0, 0,0, 0,1, "" }
++#else
++#define SGUNUSED(...)	__VA_ARGS__
++#endif
++
+ extern int sdlgui_fontwidth;	/* Width of the actual font */
+ extern int sdlgui_fontheight;	/* Height of the actual font */
+ 
+diff --git a/src/shortcut.c b/src/shortcut.c
+index f7fe963..fde0e83 100644
+--- a/src/shortcut.c
++++ b/src/shortcut.c
+@@ -119,6 +119,11 @@ static void ShortCut_RecordSound(void)
+ static void ShortCut_RecordAnimation(void)
+ {
+ 	/* Are we currently recording? If so stop */
++#ifdef GUI_HIDE_UNUSED
++	/* rpi-baremetal : uncompressed video only, ~34 MB/s */
++	Statusbar_AddMessage("AVI recording not available", 2000);
++	return;
++#endif
+ 	if (Avi_AreWeRecording())
+ 	{
+ 		/* Stop */

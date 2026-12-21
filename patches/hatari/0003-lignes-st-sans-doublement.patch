@@ -1,0 +1,75 @@
+diff --git a/src/screen.c b/src/screen.c
+index fcc7aa6f..c6fd68da 100644
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -581,6 +581,26 @@ static void Screen_SetSTResolution(bool bForceChange)
+ 	Resolution_GetLimits(&maxW, &maxH, ConfigureParams.Screen.bKeepResolution);
+ 
+ 	/* Zoom if necessary, factors used for scaling mouse motions */
++#ifdef ST_LINES_NOT_DOUBLED
++	/* rpi-baremetal : ST-low and ST-medium share the same 640-wide conversion
++	 * (lines of both resolutions can be mixed in a frame) and the same screen
++	 * size; each ST line is drawn once (see Double_ScreenLine32) and the display
++	 * hardware scales the picture up vertically. Computed below as if doubled,
++	 * then the height is halved. */
++	if (true)
++	{
++		nZoom = 2;
++		if (STRes == ST_LOW_RES)
++		{
++			Width *= 2;
++			Height *= 2;
++		}
++		nScreenZoomX = STRes == ST_LOW_RES ? 2 : 1;
++		nScreenZoomY = 1;
++		bDoubleLowRes = true;
++	}
++	else
++#endif
+ 	if (STRes == ST_LOW_RES &&
+ 	    2*Width <= maxW && 2*Height+SBarHeight <= maxH)
+ 	{
+@@ -618,8 +638,33 @@ static void Screen_SetSTResolution(bool bForceChange)
+ 		DEBUGPRINT(("\t= %d x %d (+ statusbar)\n", Width, Height));
+ 	}
+ 
++#ifdef ST_LINES_NOT_DOUBLED
++# ifdef ST_MAX_LINES
++	/* rpi-baremetal : at most ST_MAX_LINES lines (borders included), taken from
++	 * the bottom border, so that the host can scale by an integer factor */
++	if (nBorderPixelsTop + 200 + nBorderPixelsBottom > ST_MAX_LINES)
++	{
++		nBorderPixelsBottom = ST_MAX_LINES - 200 - nBorderPixelsTop;
++		if (nBorderPixelsBottom < 0)
++			nBorderPixelsBottom = 0;
++		Height = 2 * (nBorderPixelsTop + 200 + nBorderPixelsBottom);
++	}
++# endif
++	Height /= 2;
++#endif
+ 	Screen_SetSTScreenOffsets();  
++#ifdef ST_MAX_LINES
++	{
++		/* rpi-baremetal : no statusbar below the ST screen (the host shows
++		 * it elsewhere), the user setting is kept */
++		bool bShow = ConfigureParams.Screen.bShowStatusbar;
++		ConfigureParams.Screen.bShowStatusbar = false;
++		Height += Statusbar_SetHeight(Width, Height);
++		ConfigureParams.Screen.bShowStatusbar = bShow;
++	}
++#else
+ 	Height += Statusbar_SetHeight(Width, Height);
++#endif
+ 
+ 	PCScreenOffsetX = PCScreenOffsetY = 0;
+ 
+@@ -1517,6 +1562,9 @@ static Uint32* Double_ScreenLine32(Uint32 *line, int size)
+ 	Uint32 mask;
+ 
+ 	next = line + fmt_size;
++#ifdef ST_LINES_NOT_DOUBLED
++	return next;	/* rpi-baremetal : lines are not doubled (see Screen_SetSTResolution) */
++#endif
+ 	/* copy as-is */
+ 	if (bScrDoubleY)
+ 	{

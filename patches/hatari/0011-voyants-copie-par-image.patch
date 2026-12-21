@@ -1,0 +1,80 @@
+--- a/src/includes/statusbar.h
++++ b/src/includes/statusbar.h
+@@ -38,6 +38,9 @@
+ extern void Statusbar_OverlayBackup(SDL_Surface *screen);
+ extern SDL_Rect* Statusbar_Update(SDL_Surface *screen, bool do_update);
+ extern void Statusbar_OverlayRestore(SDL_Surface *screen);
++#ifdef SCREEN_DRAW_SPLIT
++extern void Statusbar_OverlaySnapshot(void);
++#endif
+ 
+ #ifdef STATUSBAR_STATE_API
+ /* rpi-baremetal : statusbar state, for a statusbar drawn by the host */
+--- a/src/statusbar.c
++++ b/src/statusbar.c
+@@ -863,6 +863,41 @@
+ 	SDL_FillRect(surf, &rect, color);
+ }
+ 
++#ifdef SCREEN_DRAW_SPLIT
++/*-----------------------------------------------------------------------*/
++/**
++ * The overlay led is drawn on another core while the emulation goes on :
++ * the emulation core copies the state at the VBL, before the program of the
++ * next frame runs. Else the short drive selections made by the TOS on each VBL
++ * (disk change detection) could be seen.
++ */
++static bool bOverlayRecording, bOverlayUnsaved;
++static drive_led_t OverlayDriveLed = LED_STATE_OFF;
++
++void Statusbar_OverlaySnapshot(void)
++{
++	Uint32 currentticks = SDL_GetTicks();
++	int i;
++
++	bOverlayRecording = bRecordingYM || bRecordingWav || Avi_AreWeRecording();
++	OverlayDriveLed = LED_STATE_OFF;
++	for (i = 0; i < MAX_DRIVE_LEDS; i++)
++	{
++		if (Led[i].expire && Led[i].expire < currentticks)
++			Led[i].state = LED_STATE_OFF;
++		if (Led[i].state)
++		{
++			OverlayDriveLed = Led[i].state;
++			break;
++		}
++	}
++#ifdef FLOPPY_SAVE_HOST
++	bOverlayUnsaved = Floppy_HostUnsaved() != 0;
++#endif
++}
++#endif
++
++
+ /*-----------------------------------------------------------------------*/
+ /**
+  * Draw overlay led onto screen surface if any drives are enabled.
+@@ -871,6 +906,15 @@
+  */
+ static SDL_Rect* Statusbar_OverlayDraw(SDL_Surface *surf)
+ {
++#ifdef SCREEN_DRAW_SPLIT
++	if (bOverlayRecording)
++		Statusbar_OverlayDrawLed(surf, RecColorOn);
++	if (OverlayDriveLed)
++		Statusbar_OverlayDrawLed(surf, LedColor[ OverlayDriveLed ]);
++	/* no drive active : orange led while a modified floppy image is not saved */
++	if (bOverlayUnsaved)
++		Statusbar_OverlayDrawLed(surf, SDL_MapRGB(surf->format, 0xff, 0x80, 0x00));
++#else
+ 	Uint32 currentticks = SDL_GetTicks();
+ 	int i;
+ 
+@@ -896,6 +940,7 @@
+ 	if (Floppy_HostUnsaved())
+ 		Statusbar_OverlayDrawLed(surf, SDL_MapRGB(surf->format, 0xff, 0x80, 0x00));
+ #endif
++#endif
+ 	/* possible state transitions:
+ 	 *   NONE -> DRAWN -> RESTORED -> DRAWN -> RESTORED -> NONE
+ 	 * Other than NONE state needs to be updated on screen

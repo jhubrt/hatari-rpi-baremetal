@@ -1,0 +1,62 @@
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -1688,6 +1688,22 @@
+ 
+ 
+ /*-----------------------------------------------------------------------*/
++#ifdef SOUND_PROFILE
++/* hatari-pi: CPU cycles (PMCCNTR) spent in each step, read and cleared by the host.
++ * 0: YM2149 at 250 kHz, 1: downsampling, 2: DMA sound, mixing and LMC1992 filters */
++uint32_t Sound_Profile[3];
++static inline uint32_t Sound_ProfileNow(void)
++{
++	uint32_t n;
++	__asm__ volatile ("mrc p15, 0, %0, c9, c13, 0" : "=r" (n));
++	return n;
++}
++#define PROFILE_STEP(i) do { uint32_t now = Sound_ProfileNow(); \
++			     Sound_Profile[i] += now - nProfStart; nProfStart = now; } while (0)
++#else
++#define PROFILE_STEP(i)
++#endif
++
+ /**
+  * Generate output samples for all channels (YM2149, DMA or crossbar) during this time-frame
+  */
+@@ -1696,12 +1712,16 @@
+ 	int	idx;
+ 	int	ym_margin;
+ 	int	Sample_Nbr;
++#ifdef SOUND_PROFILE
++	uint32_t nProfStart = Sound_ProfileNow();
++#endif
+ 
+ //fprintf ( stderr , "sound_gen in ym_pos_rd=%d ym_pos_wr=%d clock=%ld\n" , YM_Buffer_250_pos_read , YM_Buffer_250_pos_write , CPU_Clock );
+ 
+ 	/* Run YM2149 emulation at 250 kHz to reach CPU_Clock counter value */
+ 	/* This fills YM_Buffer_250[] and update YM_Buffer_250_pos_write */
+ 	YM2149_Run ( CPU_Clock );
++	PROFILE_STEP(0);
+ 
+ 	ym_margin = ceil ( ((double)YM_ATARI_CLOCK_COUNTER) / nAudioFrequency ) + 2;
+ //fprintf ( stderr , "sound_gen margin=%d read_max=%d\n" , ym_margin , ( YM_Buffer_250_pos_write - ym_margin ) & YM_BUFFER_250_SIZE_MASK );
+@@ -1730,9 +1750,11 @@
+ 			idx = ( idx+1 ) & AUDIOMIXBUFFER_SIZE_MASK;
+ 			Sample_Nbr++;
+ 		}
++		PROFILE_STEP(1);
+ 		/* If Ste or TT emulation, DmaSnd does mixing and filtering */
+ 		if ( Sample_Nbr > 0 )
+ 			DmaSnd_GenerateSamples(AudioMixBuffer_pos_write, Sample_Nbr);
++		PROFILE_STEP(2);
+ 	}
+ 
+ 	else
+@@ -1743,6 +1765,7 @@
+ 			idx = ( idx+1 ) & AUDIOMIXBUFFER_SIZE_MASK;
+ 			Sample_Nbr++;
+ 		}
++		PROFILE_STEP(1);
+ 	}
+ 
+ 	AudioMixBuffer_pos_write = (AudioMixBuffer_pos_write + Sample_Nbr) & AUDIOMIXBUFFER_SIZE_MASK;

@@ -1,0 +1,15 @@
+hatari-pi : case VSync du dialogue Screen de nouveau affichée (masquée par 0014), à sa place
+d'origine. Cochée : trois images, changement au balayage de l'écran (pas de coupure) ;
+décochée : une image, sans retard ajouté (compat/sdl_fake.c).
+
+--- a/src/gui-sdl/dlgScreen.c
++++ b/src/gui-sdl/dlgScreen.c
+@@ -190,7 +190,7 @@
+ 	SGUNUSED({ SGTEXT,     0, 0,  4,20, 12,1, "SDL2:" }),
+ 	SGUNUSED({ SGCHECKBOX, 0, 0, 12,20, 20,1, "GPU scal_ing" }),
+ 	SGUNUSED({ SGCHECKBOX, 0, 0, 27,20, 20,1, "Resi_zable" }),
+-	SGUNUSED({ SGCHECKBOX, 0, 0, 40,20, 11,1, "_VSync" }),
++	{ SGCHECKBOX, 0, 0, 40,20, 11,1, "_VSync" },	/* hatari-pi : une image ou trois (sans coupure) */
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 17,22, 20,1, "Back to main menu" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }

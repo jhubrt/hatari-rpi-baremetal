@@ -1,0 +1,89 @@
+diff --git a/src/configuration.c b/src/configuration.c
+index 264bd84..3fbf66d 100644
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -911,6 +911,10 @@ static void Configuration_RestrictToStSte(void)
+ 	CNF_SYSTEM *sys = &ConfigureParams.System;
+ 	bool changed = false;
+ 
++	/* same display as RGB on ST / STE, and hidden in the Monitor dialog */
++	if (ConfigureParams.Screen.nMonitorType == MONITOR_TYPE_VGA)
++		ConfigureParams.Screen.nMonitorType = MONITOR_TYPE_RGB;
++
+ 	switch (sys->nMachineType)
+ 	{
+ 	case MACHINE_ST:
+diff --git a/src/gui-sdl/dlgScreen.c b/src/gui-sdl/dlgScreen.c
+index 08113a8..3181e0c 100644
+--- a/src/gui-sdl/dlgScreen.c
++++ b/src/gui-sdl/dlgScreen.c
+@@ -34,8 +34,13 @@ const char DlgScreen_fileid[] = "Hatari dlgScreen.c";
+ /* The Monitor dialog: */
+ #define DLGSCRN_MONO         3
+ #define DLGSCRN_RGB          4
++#ifdef MACHINES_ST_STE_ONLY	/* rpi-baremetal : VGA only exists on Falcon (hidden) */
++#define DLGSCRN_TV           5
++#define DLGSCRN_VGA          6
++#else
+ #define DLGSCRN_VGA          5
+ #define DLGSCRN_TV           6
++#endif
+ #define DLGSCRN_OVERSCAN     7
+ #define DLGSCRN_USEVDIRES    9
+ #define DLGSCRN_VDI_WLESS    11
+@@ -61,8 +66,14 @@ static SGOBJ monitordlg[] =
+ 	{ SGTEXT,     0, 0, 10,1, 14,1, "Atari monitor" },
+ 	{ SGRADIOBUT, 0, 0,  4,3,  6,1, "_Mono" },
+ 	{ SGRADIOBUT, 0, 0, 12,3,  5,1, "_RGB" },
++#ifdef MACHINES_ST_STE_ONLY
++	/* radio buttons of a group must be adjacent objects (see SDLGui_HandleSelection) */
++	{ SGRADIOBUT, 0, 0, 19,3,  4,1, "_TV" },
++	{ SGTEXT,     0, 0, 26,3,  0,1, "" },
++#else
+ 	{ SGRADIOBUT, 0, 0, 19,3,  5,1, "_VGA" },
+ 	{ SGRADIOBUT, 0, 0, 26,3,  4,1, "_TV" },
++#endif
+ 	{ SGCHECKBOX, 0, 0, 12,5, 14,1, "Show _borders" },
+ 
+ 	{ SGBOX,      0, 0,  1,8, 32,7, NULL },
+@@ -221,9 +232,18 @@ void Dialog_MonitorDlg(void)
+ 	else
+ 		monitordlg[DLGSCRN_OVERSCAN].state &= ~SG_SELECTED;
+ 
+-	for (i = DLGSCRN_MONO; i <= DLGSCRN_TV; i++)
++	for (i = DLGSCRN_MONO; i < DLGSCRN_OVERSCAN; i++)
+ 		monitordlg[i].state &= ~SG_SELECTED;
++#ifdef MACHINES_ST_STE_ONLY
++	if (ConfigureParams.Screen.nMonitorType == MONITOR_TYPE_TV)
++		monitordlg[DLGSCRN_TV].state |= SG_SELECTED;
++	else if (ConfigureParams.Screen.nMonitorType == MONITOR_TYPE_MONO)
++		monitordlg[DLGSCRN_MONO].state |= SG_SELECTED;
++	else
++		monitordlg[DLGSCRN_RGB].state |= SG_SELECTED;
++#else
+ 	monitordlg[DLGSCRN_MONO+ConfigureParams.Screen.nMonitorType].state |= SG_SELECTED;
++#endif
+ 
+ 	/* Initialize VDI resolution options: */
+ 
+@@ -289,6 +309,12 @@ void Dialog_MonitorDlg(void)
+ 
+ 	ConfigureParams.Screen.bAllowOverscan = (monitordlg[DLGSCRN_OVERSCAN].state & SG_SELECTED);
+ 
++#ifdef MACHINES_ST_STE_ONLY
++	(void) mti;
++	ConfigureParams.Screen.nMonitorType =
++		monitordlg[DLGSCRN_TV].state & SG_SELECTED ? MONITOR_TYPE_TV :
++		monitordlg[DLGSCRN_MONO].state & SG_SELECTED ? MONITOR_TYPE_MONO : MONITOR_TYPE_RGB;
++#else
+ 	for (mti = MONITOR_TYPE_MONO; mti <= MONITOR_TYPE_TV; mti++)
+ 	{
+ 		if (monitordlg[mti + DLGSCRN_MONO].state & SG_SELECTED)
+@@ -297,6 +323,7 @@ void Dialog_MonitorDlg(void)
+ 			break;
+ 		}
+ 	}
++#endif
+ 	ConfigureParams.Screen.nVdiWidth = vdiw;
+ 	ConfigureParams.Screen.nVdiHeight = vdih;
+ 

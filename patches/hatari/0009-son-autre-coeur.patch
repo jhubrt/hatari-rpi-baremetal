@@ -1,0 +1,1024 @@
+--- a/src/dmaSnd.c
++++ b/src/dmaSnd.c
+@@ -129,7 +129,9 @@
+ static struct first_order_s *DmaSnd_Bass_Shelf(float g, float fc, float Fs);
+ static int16_t DmaSnd_LowPassFilterLeft(int16_t in);
+ static int16_t DmaSnd_LowPassFilterRight(int16_t in);
++#ifndef SOUND_SPLIT
+ static bool DmaSnd_LowPass;
++#endif
+ 
+ 
+ uint16_t nDmaSoundControl;              /* Sound control register */
+@@ -183,6 +185,28 @@
+ static struct microwire_s microwire;
+ static struct lmc1992_s lmc1992;
+ 
++#ifdef SOUND_SPLIT
++/* rpi-baremetal : state of the renderer (see sound.c), on its own cache lines. The emulation keeps */
++/* everything else, including lmc1992, and sends the gains and coefficients after each change. */
++/* dma.FrameLeft and dma.FrameRight are only used for snapshots. */
++static struct {
++	float left_gain , right_gain;
++	float coef[5];
++	int16_t FrameLeft , FrameRight;
++	int64_t frameCounter_float;
++	int64_t FreqRatio;
++	int FreqRatio_In , FreqRatio_Out;
++	bool LowPass;
++} DmaRnd __attribute__((aligned(64)));
++
++static void DmaSnd_SplitSendLMC(void);
++#define LMC		DmaRnd
++#define LOWPASS		DmaRnd.LowPass
++#else
++#define LMC		lmc1992
++#define LOWPASS		DmaSnd_LowPass
++#endif
++
+ /* dB = 20log(gain)  :  gain = antilog(dB/20)                                */
+ /* Table gain values = (int)(powf(10.0, dB/20.0)*65536.0 + 0.5)  2dB steps   */
+ 
+@@ -240,6 +264,11 @@
+  */
+ void DmaSnd_Reset(bool bCold)
+ {
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();
++	DmaRnd.FrameLeft = 0;
++	DmaRnd.FrameRight = 0;
++#endif
+ 	nDmaSoundControl = 0;
+ 	dma.soundMode = 0;
+ 
+@@ -282,11 +311,24 @@
+  */
+ void DmaSnd_MemorySnapShot_Capture(bool bSave)
+ {
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();
++	dma.FrameLeft = DmaRnd.FrameLeft;
++	dma.FrameRight = DmaRnd.FrameRight;
++#endif
+ 	/* Save/Restore details */
+ 	MemorySnapShot_Store(&nDmaSoundControl, sizeof(nDmaSoundControl));
+ 	MemorySnapShot_Store(&dma, sizeof(dma));
+ 	MemorySnapShot_Store(&microwire, sizeof(microwire));
+ 	MemorySnapShot_Store(&lmc1992, sizeof(lmc1992));
++#ifdef SOUND_SPLIT
++	if ( !bSave )
++	{
++		DmaRnd.FrameLeft = dma.FrameLeft;
++		DmaRnd.FrameRight = dma.FrameRight;
++		DmaSnd_SplitSendLMC();
++	}
++#endif
+ }
+ 
+ 
+@@ -536,6 +578,190 @@
+  */
+ 
+ 
++#ifdef SOUND_SPLIT
++/* Send the gains and coefficients of the LMC1992 to the renderer */
++static void DmaSnd_SplitSendLMC(void)
++{
++	uint32_t Words[7];
++	int i;
++
++	memcpy ( &Words[0] , &lmc1992.left_gain , 4 );
++	memcpy ( &Words[1] , &lmc1992.right_gain , 4 );
++	memcpy ( &Words[2] , lmc1992.coef , 5*4 );
++
++	Sound_SplitBegin ( 8 );
++	Sound_SplitPut ( SNDCMD_LMC );
++	for ( i=0 ; i<7 ; i++ )
++		Sound_SplitPut ( Words[i] );
++}
++
++
++/**
++ * Emulation : read the bytes needed by nSamplesToGenerate samples from the FIFO (this moves the
++ * frame counter and can trigger the interrupts) and write the commands that mix them.
++ * The bytes are the same, in the same order, as without SOUND_SPLIT.
++ */
++void DmaSnd_SplitRun(uint32_t nFlags, int nSteps250, int nSamplesToGenerate)
++{
++	static int last_rate , last_freq;
++	static int64_t last_ratio;
++	union { int8_t b[ 2048 ]; uint32_t w[ 2048/4 ]; } Data;	/* SPLIT_MAX_BYTES */
++	int64_t Total;
++	int nBytesPerFrame;
++	int nBytes;
++	int nFrames;
++	int n;
++	int i;
++
++	nFlags |= SNDRUN_LMC | ( ( microwire.mixing & 3 ) << SNDRUN_MIXING_SHIFT );
++
++	/* DMA Audio OFF and FIFO empty : process YM2149's output */
++	if ( !(nDmaSoundControl & DMASNDCTRL_PLAY) && ( dma.FIFO_NbBytes == 0 ) )
++	{
++		Sound_SplitBegin ( 3 );
++		Sound_SplitPut ( nFlags );
++		Sound_SplitPut ( nSteps250 );
++		Sound_SplitPut ( nSamplesToGenerate );
++		return;
++	}
++
++	/* DMA Audio ON or FIFO not empty yet */
++	if ( last_rate != DmaSnd_DetectSampleRate() || last_freq != nAudioFrequency )
++	{
++		last_rate = DmaSnd_DetectSampleRate();
++		last_freq = nAudioFrequency;
++		last_ratio = ( ((int64_t)last_rate) << 32 ) / nAudioFrequency;
++	}
++
++	nFlags |= SNDRUN_DMA | ( ( dma.soundMode & 3 ) << SNDRUN_RATE_SHIFT );
++	if ( DmaSnd_DetectSampleRate() > nAudioFrequency )
++		nFlags |= SNDRUN_LOWPASS;
++	if ( dma.soundMode & DMASNDMODE_MONO )
++		nFlags |= SNDRUN_MONO;
++	nBytesPerFrame = ( dma.soundMode & DMASNDMODE_MONO ) ? 1 : 2;
++
++	while ( nSamplesToGenerate > 0 )
++	{
++		n = nSamplesToGenerate < 64 ? nSamplesToGenerate : 64;
++		while ( true )
++		{
++			Total = frameCounter_float + n * last_ratio;
++			nFrames = (int)( Total >> 32 ) + ( DmaInitSample ? 1 : 0 );
++			if ( nFrames * nBytesPerFrame <= (int)sizeof ( Data ) || n == 1 )
++				break;
++			n /= 2;
++		}
++		frameCounter_float = Total & 0xffffffff;	/* only keep the fractional part */
++
++		nBytes = nFrames * nBytesPerFrame;
++		for ( i=0 ; i<nBytes ; i++ )
++			Data.b[ i ] = DmaSnd_FIFO_PullByte ();
++
++		Sound_SplitBegin ( 4 + ( nBytes+3 ) / 4 );
++		Sound_SplitPut ( nFlags | ( DmaInitSample ? SNDRUN_INIT : 0 ) );
++		Sound_SplitPut ( nSteps250 );
++		Sound_SplitPut ( n );
++		Sound_SplitPut ( nBytes );
++		for ( i=0 ; i<( nBytes+3 )/4 ; i++ )
++			Sound_SplitPut ( Data.w[ i ] );
++
++		DmaInitSample = false;
++		nSteps250 = 0;
++		nSamplesToGenerate -= n;
++	}
++}
++
++
++/* Renderer : new gains and coefficients */
++void DmaSnd_SplitSetLMC(const uint32_t *pWords)
++{
++	memcpy ( &DmaRnd.left_gain , &pWords[0] , 4 );
++	memcpy ( &DmaRnd.right_gain , &pWords[1] , 4 );
++	memcpy ( DmaRnd.coef , &pWords[2] , 5*4 );
++}
++
++
++/* Renderer : next sample of the DMA sound */
++static inline const int8_t *DmaSnd_SplitNextFrame(const int8_t *pBytes, bool bMono)
++{
++	int8_t LeftByte = *pBytes++;
++	int8_t RightByte = bMono ? LeftByte : *pBytes++;
++
++	DmaRnd.FrameLeft  = DmaSnd_LowPassFilterLeft( (int16_t)LeftByte );
++	DmaRnd.FrameRight = DmaSnd_LowPassFilterRight( (int16_t)RightByte );
++	return pBytes;
++}
++
++
++/**
++ * Renderer : same as DmaSnd_GenerateSamples, with the bytes read by DmaSnd_SplitRun
++ */
++void DmaSnd_SplitRender(int nMixBufIdx, int nSamplesToGenerate, uint32_t nFlags,
++			const int8_t *pBytes, int nOutputFreq)
++{
++	bool bMono = ( nFlags & SNDRUN_MONO ) != 0;
++	bool bDma = ( nFlags & SNDRUN_DMA ) != 0;
++	bool bMix = ( ( nFlags >> SNDRUN_MIXING_SHIFT ) & 3 ) == 1;	/* 1 = DMA and YM2149, else DMA only */
++	int i;
++	int nBufIdx;
++	unsigned n;
++
++	if ( bDma )
++	{
++		int nRate = DmaSndSampleRates[ ( nFlags >> SNDRUN_RATE_SHIFT ) & 3 ];
++
++		if ( DmaRnd.FreqRatio_In != nRate || DmaRnd.FreqRatio_Out != nOutputFreq )
++		{
++			DmaRnd.FreqRatio_In = nRate;
++			DmaRnd.FreqRatio_Out = nOutputFreq;
++			DmaRnd.FreqRatio = ( ((int64_t)nRate) << 32 ) / nOutputFreq;
++		}
++		DmaRnd.LowPass = ( nFlags & SNDRUN_LOWPASS ) != 0;
++
++		if ( nFlags & SNDRUN_INIT )
++		{
++			DmaRnd.frameCounter_float = 0;
++			pBytes = DmaSnd_SplitNextFrame ( pBytes , bMono );
++		}
++	}
++
++	for (i = 0; i < nSamplesToGenerate; i++)
++	{
++		nBufIdx = (nMixBufIdx + i) & AUDIOMIXBUFFER_SIZE_MASK;
++
++		if ( bMix )
++		{
++			AudioMixBuffer[nBufIdx][0] = AudioMixBuffer[nBufIdx][0] + DmaRnd.FrameLeft * -((256*3/4)/4)/4;
++			AudioMixBuffer[nBufIdx][1] = AudioMixBuffer[nBufIdx][1] + DmaRnd.FrameRight * -((256*3/4)/4)/4;
++		}
++		else
++		{
++			AudioMixBuffer[nBufIdx][0] = DmaRnd.FrameLeft * -((256*3/4)/4)/4;
++			AudioMixBuffer[nBufIdx][1] = DmaRnd.FrameRight * -((256*3/4)/4)/4;
++		}
++
++		if ( bDma )
++		{
++			if ( bMono )
++				AudioMixBuffer[nBufIdx][1] = AudioMixBuffer[nBufIdx][0];	/* right = left */
++
++			/* Increase freq counter */
++			DmaRnd.frameCounter_float += DmaRnd.FreqRatio;
++			n = DmaRnd.frameCounter_float >> 32;			/* number of samples to skip */
++			while ( n > 0 )
++			{
++				pBytes = DmaSnd_SplitNextFrame ( pBytes , bMono );
++				n--;
++			}
++			DmaRnd.frameCounter_float &= 0xffffffff;		/* only keep the fractional part */
++		}
++	}
++
++	/* Apply LMC1992 sound modifications (Bass and Treble) */
++	DmaSnd_Apply_LMC ( nMixBufIdx , nSamplesToGenerate );
++}
++
++#else
+ void DmaSnd_GenerateSamples(int nMixBufIdx, int nSamplesToGenerate)
+ {
+ 	int i;
+@@ -695,6 +921,7 @@
+ 	/* Apply LMC1992 sound modifications (Bass and Treble) */
+ 	DmaSnd_Apply_LMC ( nMixBufIdx , nSamplesToGenerate );
+ }
++#endif
+ 
+ 
+ /*-----------------------------------------------------------------------*/
+@@ -1186,6 +1413,9 @@
+ 				LOG_TRACE ( TRACE_DMASND, "Microwire unknown command=0x%x len=%d ignored mask=0x%x data=0x%x\n", cmd , cmd_len , microwire.mask , microwire.data );
+ 				break;
+ 		}
++#ifdef SOUND_SPLIT
++		DmaSnd_SplitSendLMC();
++#endif
+ 	}
+ }
+ 
+@@ -1283,16 +1513,16 @@
+ 
+ 	/* Input coefficients */
+ 	/* biquad1  Note: 'a' coefficients are subtracted */
+-	a  = lmc1992.left_gain * xn;		/* a=g*xn;               */
+-	a -= lmc1992.coef[0] * data[0];		/* a1;  wn-1             */
+-	a -= lmc1992.coef[1] * data[1];		/* a2;  wn-2             */
++	a  = LMC.left_gain * xn;		/* a=g*xn;               */
++	a -= LMC.coef[0] * data[0];		/* a1;  wn-1             */
++	a -= LMC.coef[1] * data[1];		/* a2;  wn-2             */
+ 						/* If coefficient scale  */
+ 						/* factor = 0.5 then     */
+ 						/* multiply by 2         */
+ 	/* Output coefficients */
+-	yn  = lmc1992.coef[2] * a;		/* b0;                   */
+-	yn += lmc1992.coef[3] * data[0];	/* b1;                   */
+-	yn += lmc1992.coef[4] * data[1];	/* b2;                   */
++	yn  = LMC.coef[2] * a;		/* b0;                   */
++	yn += LMC.coef[3] * data[0];	/* b1;                   */
++	yn += LMC.coef[4] * data[1];	/* b2;                   */
+ 
+ 	data[1] = data[0];			/* wn-1 -> wn-2;         */
+ 	data[0] = a;				/* wn -> wn-1            */
+@@ -1310,16 +1540,16 @@
+ 
+ 	/* Input coefficients */
+ 	/* biquad1  Note: 'a' coefficients are subtracted */
+-	a  = lmc1992.right_gain * xn;		/* a=g*xn;               */
+-	a -= lmc1992.coef[0]*data[0];		/* a1;  wn-1             */
+-	a -= lmc1992.coef[1]*data[1];		/* a2;  wn-2             */
++	a  = LMC.right_gain * xn;		/* a=g*xn;               */
++	a -= LMC.coef[0]*data[0];		/* a1;  wn-1             */
++	a -= LMC.coef[1]*data[1];		/* a2;  wn-2             */
+ 						/* If coefficient scale  */
+ 						/* factor = 0.5 then     */
+ 						/* multiply by 2         */
+ 	/* Output coefficients */
+-	yn  = lmc1992.coef[2]*a;		/* b0;                   */
+-	yn += lmc1992.coef[3]*data[0];		/* b1;                   */
+-	yn += lmc1992.coef[4]*data[1];		/* b2;                   */
++	yn  = LMC.coef[2]*a;		/* b0;                   */
++	yn += LMC.coef[3]*data[0];		/* b1;                   */
++	yn += LMC.coef[4]*data[1];		/* b2;                   */
+ 
+ 	data[1] = data[0];			/* wn-1 -> wn-2;         */
+ 	data[0] = a;				/* wn -> wn-1            */
+@@ -1334,7 +1564,7 @@
+ 	static	int16_t	lowPassFilter[2] = { 0, 0 };
+ 	static	int16_t	out = 0;
+ 
+-	if (DmaSnd_LowPass)
++	if (LOWPASS)
+ 		out = lowPassFilter[0] + (lowPassFilter[1]<<1) + in;
+ 	else
+ 		out = lowPassFilter[1] << 2;
+@@ -1353,7 +1583,7 @@
+ 	static	int16_t	lowPassFilter[2] = { 0, 0 };
+ 	static	int16_t	out = 0;
+ 
+-	if (DmaSnd_LowPass)
++	if (LOWPASS)
+ 		out = lowPassFilter[0] + (lowPassFilter[1]<<1) + in;
+ 	else
+ 		out = lowPassFilter[1] << 2;
+@@ -1476,6 +1706,9 @@
+ 	/* Initialize IIR Filter Gain and use as a Volume Control */
+ 	lmc1992.left_gain = (microwire.leftVolume * (uint32_t)microwire.masterVolume) * (2.0/(65536.0*65536.0));
+ 	lmc1992.right_gain = (microwire.rightVolume * (uint32_t)microwire.masterVolume) * (2.0/(65536.0*65536.0));
++#ifdef SOUND_SPLIT
++	DmaSnd_SplitSendLMC();
++#endif
+ }
+ 
+ 
+--- a/src/includes/dmaSnd.h
++++ b/src/includes/dmaSnd.h
+@@ -19,7 +19,14 @@
+ 
+ extern uint8_t DmaSnd_Get_XSINT_Line(void);
+ 
++#ifdef SOUND_SPLIT
++extern void DmaSnd_SplitRun(uint32_t nFlags, int nSteps250, int nSamplesToGenerate);
++extern void DmaSnd_SplitRender(int nMixBufIdx, int nSamplesToGenerate, uint32_t nFlags,
++			       const int8_t *pBytes, int nOutputFreq);
++extern void DmaSnd_SplitSetLMC(const uint32_t *pWords);
++#else
+ extern void DmaSnd_GenerateSamples(int nMixBufIdx, int nSamplesToGenerate);
++#endif
+ extern void DmaSnd_STE_HBL_Update(void);
+ 
+ extern void DmaSnd_SoundControl_ReadWord(void);
+--- a/src/includes/sound.h
++++ b/src/includes/sound.h
+@@ -78,5 +78,47 @@
+ extern ymsample Subsonic_IIR_HPF_Left(ymsample x0);
+ extern ymsample Subsonic_IIR_HPF_Right(ymsample x0);
+ 
++#ifdef SOUND_SPLIT
++/* rpi-baremetal : sound computed on another core (the "renderer"). The emulation only computes how
++ * many samples are due and reads the DMA sound bytes ; it writes a journal of commands that the
++ * renderer replays in the same order : YM2149, downsampling, mixing, LMC1992, output.
++ * Nothing goes back to the emulation. See "Split sound" in sound.c. */
++
++/* Emulation side */
++extern void Sound_SplitSync(void);		/* wait until the renderer has finished everything */
++extern void Sound_SplitFrame(bool bOutput);	/* end of a frame : publish, output the samples */
++extern void Sound_SplitBegin(unsigned int nWords);	/* make room for a command of nWords */
++extern void Sound_SplitPut(uint32_t nWord);
++
++/* Renderer side */
++extern bool Sound_SplitPending(void);
++extern void Sound_SplitRender(void);		/* replay all the published commands */
++
++/* Provided by the host */
++extern void SoundCore_Signal(void);		/* something was published, or consumed */
++extern void SoundCore_Wait(void);		/* emulation : wait for a signal of the renderer */
++extern void SoundCore_Output(const int16_t *pStereo, unsigned int nFrames);	/* renderer */
++
++/* Commands : operation in bits 0-3, flags above */
++#define SNDCMD_REG		1	/* bits 8-15 register, bits 16-23 value */
++#define SNDCMD_RATE		2	/* + interval_fract , nAudioFrequency */
++#define SNDCMD_POS		3	/* + new writing position in AudioMixBuffer */
++#define SNDCMD_OUTPUT		4	/* + position in AudioMixBuffer , number of samples */
++#define SNDCMD_LMC		5	/* + left_gain , right_gain , coef[5] (float) */
++#define SNDCMD_RUN		6	/* + number of 250 kHz steps , number of samples */
++					/* if SNDRUN_DMA : + number of bytes , bytes */
++
++/* Flags of SNDCMD_RUN */
++#define SNDRUN_LMC		0x00000010	/* STE : DMA sound mixing and LMC1992 (else ST) */
++#define SNDRUN_DMA		0x00000020	/* DMA sound is ON, or its FIFO is not empty */
++#define SNDRUN_INIT		0x00000040	/* first sample of the DMA sound */
++#define SNDRUN_LOWPASS		0x00000080	/* DMA sound anti-alias filter */
++#define SNDRUN_MONO		0x00000100
++#define SNDRUN_RATE_SHIFT	9		/* 2 bits : DMA sound frequency */
++#define SNDRUN_MIXING_SHIFT	11		/* 2 bits : microwire mixing */
++#define SNDRUN_LPF_SHIFT	13		/* 2 bits : YM2149_LPF_Filter */
++#define SNDRUN_HPF_SHIFT	15		/* 1 bit : YM2149_HPF_Filter */
++#endif
++
+ 
+ #endif  /* HATARI_SOUND_H */
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -337,6 +337,62 @@
+ static CLOCKS_CYCLES_STRUCT	YM2149_ConvertCycles_250;
+ 
+ 
++#ifdef SOUND_SPLIT
++/*--------------------------------------------------------------*/
++/* Split sound (rpi-baremetal) : the emulation writes commands	*/
++/* in a journal, the renderer replays them on another core.	*/
++/*								*/
++/* The number of samples to generate and the number of DMA	*/
++/* bytes to read depend only on time, never on the value of the	*/
++/* samples : the emulation can go on without the result.	*/
++/*								*/
++/* Owner of the variables :					*/
++/*  - emulation : SoundRegs, YM2149_Clock_250*, SplitCtl,	*/
++/*    AudioMixBuffer_pos_*, nGeneratedSamples ;			*/
++/*  - renderer : all the state of the YM2149, YM_Buffer_250,	*/
++/*    AudioMixBuffer, filters, SplitRnd.			*/
++/* After Sound_SplitSync the renderer is idle : the emulation	*/
++/* can use the renderer's variables until the next publication.	*/
++/*--------------------------------------------------------------*/
++
++#define		SPLIT_JOURNAL_SIZE	8192		/* in 32 bit words, must be a power of 2 */
++#define		SPLIT_JOURNAL_MASK	( SPLIT_JOURNAL_SIZE - 1 )
++#define		SPLIT_PUBLISH_WORDS	1024		/* publish when that many words are waiting */
++#define		SPLIT_MAX_BYTES		2048		/* DMA sound bytes in one SNDCMD_RUN */
++#define		SPLIT_OUTPUT_FRAMES	4096		/* samples given at once to SoundCore_Output */
++#define		SPLIT_ALIGN		__attribute__((aligned(64)))	/* own cache line */
++
++static uint32_t	SplitJournal[ SPLIT_JOURNAL_SIZE ] SPLIT_ALIGN;
++static uint32_t	SplitPublished SPLIT_ALIGN;		/* written by the emulation */
++static uint32_t	SplitConsumed SPLIT_ALIGN;		/* written by the renderer */
++
++static struct {						/* emulation */
++	uint32_t	Head;				/* next word to write, not published yet */
++	int		YM_pos_write;			/* same values as YM_Buffer_250_pos_write, */
++	int		YM_pos_read;			/* YM_Buffer_250_pos_read and */
++	uint32_t	YM_pos_fract;			/* pos_fract_weighted_n of the renderer */
++	uint32_t	Interval;			/* YM_ATARI_CLOCK_COUNTER / nAudioFrequency << 16 */
++	uint32_t	Interval_Clock , Interval_Freq;
++	int		YM_margin;
++} SplitCtl SPLIT_ALIGN;
++
++static struct {						/* renderer */
++	uint8_t		YMRegs[ 14 ];
++	int		pos_write;			/* position in AudioMixBuffer */
++	uint32_t	Interval;
++	int		OutputFreq;
++	int		LPF_Filter;
++	int		HPF_Filter;
++} SplitRnd SPLIT_ALIGN;
++
++#define		YM_LPF_FILTER		( SplitRnd.LPF_Filter )
++#define		YM_HPF_FILTER		( SplitRnd.HPF_Filter )
++#else
++#define		YM_LPF_FILTER		YM2149_LPF_Filter
++#define		YM_HPF_FILTER		YM2149_HPF_Filter
++#endif
++
++
+ /*--------------------------------------------------------------*/
+ /* Local functions prototypes					*/
+ /*--------------------------------------------------------------*/
+@@ -361,7 +417,12 @@
+ static ymu16	YM2149_NoisePer		(ymu8 rNoise);
+ static ymu16	YM2149_EnvPer		(ymu8 rHigh , ymu8 rLow);
+ 
++#ifndef SOUND_SPLIT
+ static void	YM2149_Run		( uint64_t CPU_Clock );
++#else
++static void	Sound_SplitCopyPositions	( void );
++static void	Sound_SplitSetPos	( void );
++#endif
+ static int	Sound_GenerateSamples	( uint64_t CPU_Clock);
+ static void	YM2149_DoSamples_250	( int SamplesToGenerate_250 );
+ #ifdef YM_250_DEBUG
+@@ -383,7 +444,7 @@
+ {
+ 	static	yms32	x1 = 0, y1 = 0, y0 = 0;
+ 
+-	if ( YM2149_HPF_Filter == YM2149_HPF_FILTER_NONE )
++	if ( YM_HPF_FILTER == YM2149_HPF_FILTER_NONE )
+ 		return x0;
+ 
+ 	y1 += ((x0 - x1) * 32768) - (y0 * 64);
+@@ -398,7 +459,7 @@
+ {
+ 	static	yms32	x1 = 0, y1 = 0, y0 = 0;
+ 
+-	if ( YM2149_HPF_Filter == YM2149_HPF_FILTER_NONE )
++	if ( YM_HPF_FILTER == YM2149_HPF_FILTER_NONE )
+ 		return x0;
+ 
+ 	y1 += ((x0 - x1) * 32768) - (y0 * 64);
+@@ -767,6 +828,9 @@
+ 
+ static void	Ym2149_BuildVolumeTable(void)
+ {
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();			/* ymout5 is used by the renderer */
++#endif
+ 	/* Depending on the volume mixing method, we use a table based on real measures */
+ 	/* or a table based on a linear volume mixing. */
+ 	if ( YmVolumeMixing == YM_MODEL_MIXING )
+@@ -923,6 +987,9 @@
+ 	memset ( YM_Buffer_250 , 0 , sizeof(YM_Buffer_250) );
+ 	YM_Buffer_250_pos_write = 0;
+ 	YM_Buffer_250_pos_read = 0;
++#ifdef SOUND_SPLIT
++	Sound_SplitCopyPositions();
++#endif
+ }
+ 
+ 
+@@ -942,6 +1009,9 @@
+ 
+ 	Sound_WriteReg ( 7 , 0xff );
+ 
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();
++#endif
+ 	/* Reset internal variables and counters */
+ 	ToneA_per = ToneA_count = 0;
+ 	ToneB_per = ToneB_count = 0;
+@@ -1111,9 +1181,9 @@
+ 		sample = ymout5[ Tone3Voices ];			/* 16 bits signed value */
+ 
+ 		/* Apply low pass filter ? */
+-		if ( YM2149_LPF_Filter == YM2149_LPF_FILTER_LPF_STF )
++		if ( YM_LPF_FILTER == YM2149_LPF_FILTER_LPF_STF )
+ 			sample = LowPassFilter ( sample );
+-		else if ( YM2149_LPF_Filter == YM2149_LPF_FILTER_PWM )
++		else if ( YM_LPF_FILTER == YM2149_LPF_FILTER_PWM )
+ 			sample = PWMaliasFilter ( sample );
+ 
+ 		/* Store sample */
+@@ -1238,6 +1308,7 @@
+  * On each call, we consider samples were already generated up to (and including) counter value
+  * YM2149_Clock_250_prev. We must generate as many samples to reach (and include) YM2149_Clock_250.
+  */
++#ifndef SOUND_SPLIT
+ static void	YM2149_Run ( uint64_t CPU_Clock )
+ {
+ 	uint64_t		YM2149_Clock_250_prev;
+@@ -1254,6 +1325,7 @@
+ 		YM2149_DoSamples_250 ( YM2149_Nb_Updates_250 );
+ 	}
+ }
++#endif
+ 
+ 
+ 
+@@ -1363,7 +1435,9 @@
+ 	ymsample	sample;
+ 
+ 
+-#ifdef CACHED_DIVISIONS
++#ifdef SOUND_SPLIT
++	interval_fract = SplitRnd.Interval;
++#elif defined(CACHED_DIVISIONS)
+ 	static uint32_t	last_interval , last_clock , last_freq;
+ 
+ 	if ( last_clock != (uint32_t)YM_ATARI_CLOCK_COUNTER || last_freq != (uint32_t)YM_REPLAY_FREQ )
+@@ -1434,8 +1508,30 @@
+  * time an YM register is changed.
+  */
+ #define BIT_SHIFT 24
++#ifdef SOUND_SPLIT
++/* Emulation : keep the value (used by YM recording and snapshots) and send it to the renderer */
+ void Sound_WriteReg(int reg, uint8_t data)
+ {
++	static const uint8_t RegMask[ 14 ] = { 0xff,0x0f,0xff,0x0f,0xff,0x0f,0x1f,0x3f,0x1f,0x1f,0x1f,0xff,0xff,0x0f };
++
++	if ( reg < 0 || reg > 13 )
++		return;
++
++	SoundRegs[ reg ] = data & RegMask[ reg ];
++	if ( reg == 13 )
++		bEnvelopeFreqFlag = true;			/* used for YmFormat saving */
++
++	Sound_SplitBegin ( 1 );
++	Sound_SplitPut ( SNDCMD_REG | ( reg << 8 ) | ( (uint32_t)data << 16 ) );
++}
++
++/* Renderer : same function as without SOUND_SPLIT, on the renderer's registers */
++#define SoundRegs	SplitRnd.YMRegs
++static void YM2149_ApplyReg(int reg, uint8_t data)
++#else
++void Sound_WriteReg(int reg, uint8_t data)
++#endif
++{
+ 	switch (reg)
+ 	{
+ 		case 0:
+@@ -1537,11 +1633,16 @@
+ 			Env_pos = 0;					/* when writing to Env_shape, we must reset the Env_pos */
+ 			Env_count = 0;					/* this also starts a new phase */
+ 			Env_shape = SoundRegs[13];
++#ifndef SOUND_SPLIT
+ 			bEnvelopeFreqFlag = true;			/* used for YmFormat saving */
++#endif
+ 			break;
+ 
+ 	}
+ }
++#ifdef SOUND_SPLIT
++#undef SoundRegs
++#endif
+ 
+ 
+ 
+@@ -1569,6 +1670,9 @@
+ 	 * callback function, too! */
+ 	Audio_Lock();
+ 
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();
++#endif
+ 	/* Clear sound mixing buffer: */
+ 	memset(AudioMixBuffer, 0, sizeof(AudioMixBuffer));
+ 
+@@ -1577,9 +1681,16 @@
+ 
+ 	AudioMixBuffer_pos_read = 0;
+ 	/* We do not start with 0 here to fake some initial samples: */
++#ifdef SOUND_SPLIT
++	nGeneratedSamples = 0;		/* the host has its own buffer (see Sound_ResetBufferIndex) */
++#else
+ 	nGeneratedSamples = SoundBufferSize + SAMPLES_PER_FRAME;
++#endif
+ 	AudioMixBuffer_pos_write = nGeneratedSamples & AUDIOMIXBUFFER_SIZE_MASK;
+ 	AudioMixBuffer_pos_write_avi = AudioMixBuffer_pos_write;
++#ifdef SOUND_SPLIT
++	Sound_SplitSetPos();
++#endif
+ //fprintf ( stderr , "Sound_Reset SoundBufferSize %d SAMPLES_PER_FRAME %d nGeneratedSamples %d , AudioMixBuffer_pos_write %d\n" ,
+ //	SoundBufferSize , SAMPLES_PER_FRAME, nGeneratedSamples , AudioMixBuffer_pos_write );
+ 
+@@ -1597,6 +1708,7 @@
+  */
+ void Sound_ResetBufferIndex(void)
+ {
++#ifndef SOUND_SPLIT
+ 	Audio_Lock();
+ 	nGeneratedSamples = SoundBufferSize + SAMPLES_PER_FRAME;
+ 	AudioMixBuffer_pos_write =  (AudioMixBuffer_pos_read + nGeneratedSamples) & AUDIOMIXBUFFER_SIZE_MASK;
+@@ -1604,6 +1716,9 @@
+ //fprintf ( stderr , "Sound_ResetBufferIndex SoundBufferSize %d SAMPLES_PER_FRAME %d nGeneratedSamples %d , AudioMixBuffer_pos_write %d\n" ,
+ //	SoundBufferSize , SAMPLES_PER_FRAME, nGeneratedSamples , AudioMixBuffer_pos_write );
+ 	Audio_Unlock();
++#endif
++	/* SOUND_SPLIT : nothing to do, Sound_SplitFrame leaves no sample behind. Adding old samples
++	 * here would only overfill the buffer of the host, after each pause or fast forward. */
+ }
+ 
+ 
+@@ -1613,6 +1728,9 @@
+  */
+ void Sound_MemorySnapShot_Capture(bool bSave)
+ {
++#ifdef SOUND_SPLIT
++	Sound_SplitSync();
++#endif
+ 	/* Save/Restore details */
+ 	MemorySnapShot_Store(&ToneA_per, sizeof(ToneA_per));
+ 	MemorySnapShot_Store(&ToneA_count, sizeof(ToneA_count));
+@@ -1658,6 +1776,14 @@
+ 	MemorySnapShot_Store(&pos_fract_nearest, sizeof(pos_fract_nearest));
+ 	MemorySnapShot_Store(&pos_fract_weighted_2, sizeof(pos_fract_weighted_2));
+ 	MemorySnapShot_Store(&pos_fract_weighted_n, sizeof(pos_fract_weighted_n));
++
++#ifdef SOUND_SPLIT
++	if ( !bSave )
++	{
++		memcpy ( SplitRnd.YMRegs , SoundRegs , sizeof ( SoundRegs ) );
++		Sound_SplitCopyPositions ();
++	}
++#endif
+ }
+ 
+ 
+@@ -1735,6 +1861,281 @@
+ /**
+  * Generate output samples for all channels (YM2149, DMA or crossbar) during this time-frame
+  */
++#ifdef SOUND_SPLIT
++/*-----------------------------------------------------------------------*/
++/* Split sound, emulation side */
++
++/* Make the commands written so far visible to the renderer */
++static void Sound_SplitPublish(void)
++{
++	if ( SplitPublished != SplitCtl.Head )
++	{
++		__atomic_store_n ( &SplitPublished , SplitCtl.Head , __ATOMIC_RELEASE );
++		SoundCore_Signal ();
++	}
++}
++
++
++/* Wait until the renderer has replayed all the commands */
++void Sound_SplitSync(void)
++{
++	Sound_SplitPublish ();
++	while ( __atomic_load_n ( &SplitConsumed , __ATOMIC_ACQUIRE ) != SplitCtl.Head )
++		SoundCore_Wait ();
++}
++
++
++/* Start a command of nWords : all the words must be written before the next Sound_SplitBegin, */
++/* Sound_SplitSync or Sound_SplitFrame (only complete commands are published) */
++void Sound_SplitBegin(unsigned int nWords)
++{
++	if ( SplitCtl.Head - SplitPublished >= SPLIT_PUBLISH_WORDS )
++		Sound_SplitPublish ();
++
++	while ( SplitCtl.Head + nWords - __atomic_load_n ( &SplitConsumed , __ATOMIC_ACQUIRE ) > SPLIT_JOURNAL_SIZE )
++	{
++		Sound_SplitPublish ();				/* journal full, let the renderer catch up */
++		SoundCore_Wait ();
++	}
++}
++
++
++void Sound_SplitPut(uint32_t nWord)
++{
++	SplitJournal[ SplitCtl.Head++ & SPLIT_JOURNAL_MASK ] = nWord;
++}
++
++
++/* Copy the positions of the renderer (idle), when they were changed directly */
++static void Sound_SplitCopyPositions(void)
++{
++	SplitCtl.YM_pos_write = YM_Buffer_250_pos_write;
++	SplitCtl.YM_pos_read = YM_Buffer_250_pos_read;
++	SplitCtl.YM_pos_fract = pos_fract_weighted_n;
++}
++
++
++static void Sound_SplitSetPos(void)
++{
++	Sound_SplitBegin ( 2 );
++	Sound_SplitPut ( SNDCMD_POS );
++	Sound_SplitPut ( AudioMixBuffer_pos_write );
++}
++
++
++/**
++ * End of a frame : all the samples generated since the last call go to SoundCore_Output.
++ * This replaces Audio_CallBack (without its adjustment of the emulation's speed).
++ */
++void Sound_SplitFrame(bool bOutput)
++{
++	if ( bOutput && nGeneratedSamples > 0 )
++	{
++		Sound_SplitBegin ( 3 );
++		Sound_SplitPut ( SNDCMD_OUTPUT );
++		Sound_SplitPut ( AudioMixBuffer_pos_read );
++		Sound_SplitPut ( nGeneratedSamples );
++		AudioMixBuffer_pos_read = ( AudioMixBuffer_pos_read + nGeneratedSamples ) & AUDIOMIXBUFFER_SIZE_MASK;
++		nGeneratedSamples = 0;
++	}
++	Sound_SplitPublish ();
++}
++
++
++/**
++ * Compute the number of samples due at CPU_Clock, with the same positions as the renderer
++ * (always YM2149_RESAMPLE_METHOD_WEIGHTED_AVERAGE_N), and write the command that generates them
++ */
++static int Sound_GenerateSamples(uint64_t CPU_Clock)
++{
++	uint64_t	Clock_250_prev;
++	uint32_t	nFlags;
++	int		Steps_250;
++	int		Sample_Nbr;
++
++	Clock_250_prev = YM2149_Clock_250;
++	YM2149_UpdateClock_250 ( CPU_Clock );
++	Steps_250 = YM2149_Clock_250 - Clock_250_prev;
++	if ( Steps_250 < 0 )
++		Steps_250 = 0;
++
++	if ( SplitCtl.Interval_Clock != (uint32_t)YM_ATARI_CLOCK_COUNTER || SplitCtl.Interval_Freq != (uint32_t)YM_REPLAY_FREQ )
++	{
++		SplitCtl.Interval_Clock = YM_ATARI_CLOCK_COUNTER;
++		SplitCtl.Interval_Freq = YM_REPLAY_FREQ;
++		SplitCtl.Interval = ( YM_ATARI_CLOCK_COUNTER * 0x10000LL ) / YM_REPLAY_FREQ;
++		SplitCtl.YM_margin = ceil ( ((double)YM_ATARI_CLOCK_COUNTER) / nAudioFrequency ) + 2;
++
++		Sound_SplitBegin ( 3 );
++		Sound_SplitPut ( SNDCMD_RATE );
++		Sound_SplitPut ( SplitCtl.Interval );
++		Sound_SplitPut ( nAudioFrequency );
++	}
++
++	/* Same condition as without SOUND_SPLIT. Each sample moves the reading position by Interval */
++	SplitCtl.YM_pos_write = ( SplitCtl.YM_pos_write + Steps_250 ) & YM_BUFFER_250_SIZE_MASK;
++	Sample_Nbr = 0;
++	while ( ( ( SplitCtl.YM_pos_write - SplitCtl.YM_pos_read ) & YM_BUFFER_250_SIZE_MASK ) >= SplitCtl.YM_margin )
++	{
++		SplitCtl.YM_pos_fract += SplitCtl.Interval;
++		SplitCtl.YM_pos_read = ( SplitCtl.YM_pos_read + ( SplitCtl.YM_pos_fract >> 16 ) ) & YM_BUFFER_250_SIZE_MASK;
++		SplitCtl.YM_pos_fract &= 0xffff;
++		Sample_Nbr++;
++	}
++
++	if ( Steps_250 == 0 && Sample_Nbr == 0 )
++		return 0;
++
++	nFlags = SNDCMD_RUN | ( YM2149_LPF_Filter << SNDRUN_LPF_SHIFT ) | ( YM2149_HPF_Filter << SNDRUN_HPF_SHIFT );
++
++	if ( Sample_Nbr > 0 && !Config_IsMachineFalcon() && !Config_IsMachineST() )
++		DmaSnd_SplitRun ( nFlags , Steps_250 , Sample_Nbr );	/* STE or TT : with the DMA sound */
++	else
++	{
++		Sound_SplitBegin ( 3 );
++		Sound_SplitPut ( nFlags );
++		Sound_SplitPut ( Steps_250 );
++		Sound_SplitPut ( Sample_Nbr );
++
++		if ( Sample_Nbr > 0 && Config_IsMachineFalcon() )
++		{
++			Sound_SplitSync ();			/* the crossbar is not split */
++			Crossbar_GenerateSamples(AudioMixBuffer_pos_write, Sample_Nbr);
++		}
++	}
++
++	AudioMixBuffer_pos_write = (AudioMixBuffer_pos_write + Sample_Nbr) & AUDIOMIXBUFFER_SIZE_MASK;
++	nGeneratedSamples += Sample_Nbr;
++	return Sample_Nbr;
++}
++
++
++/*-----------------------------------------------------------------------*/
++/* Split sound, renderer side */
++
++#define SPLIT_WORD(i)	SplitJournal[ ( i ) & SPLIT_JOURNAL_MASK ]
++
++/* Generate the samples of a SNDCMD_RUN ; return the number of words of the command */
++static uint32_t Sound_SplitRenderRun(uint32_t Pos)
++{
++	static uint32_t	Bytes[ SPLIT_MAX_BYTES / 4 ];	/* DMA sound bytes, contiguous */
++	uint32_t	nFlags = SPLIT_WORD ( Pos );
++	int		Steps_250 = SPLIT_WORD ( Pos+1 );
++	int		Sample_Nbr = SPLIT_WORD ( Pos+2 );
++	uint32_t	nWords = 3;
++	uint32_t	i , nByteWords;
++	int		n , idx;
++	ymsample	sample;
++
++	SplitRnd.LPF_Filter = ( nFlags >> SNDRUN_LPF_SHIFT ) & 3;
++	SplitRnd.HPF_Filter = ( nFlags >> SNDRUN_HPF_SHIFT ) & 1;
++
++	if ( nFlags & SNDRUN_DMA )
++	{
++		nByteWords = ( SPLIT_WORD ( Pos+3 ) + 3 ) / 4;
++		for ( i=0 ; i<nByteWords ; i++ )
++			Bytes[ i ] = SPLIT_WORD ( Pos+4+i );
++		nWords = 4 + nByteWords;
++	}
++
++	if ( Steps_250 > 0 )
++		YM2149_DoSamples_250 ( Steps_250 );
++
++	idx = SplitRnd.pos_write;
++	for ( n=0 ; n<Sample_Nbr ; n++ )
++	{
++		sample = YM2149_Next_Resample_Weighted_Average_N ();
++		if ( ( nFlags & SNDRUN_LMC ) == 0 )
++			sample = Subsonic_IIR_HPF_Left ( sample );
++		AudioMixBuffer[idx][0] = AudioMixBuffer[idx][1] = sample;
++		idx = ( idx+1 ) & AUDIOMIXBUFFER_SIZE_MASK;
++	}
++
++	if ( nFlags & SNDRUN_LMC )
++		DmaSnd_SplitRender ( SplitRnd.pos_write , Sample_Nbr , nFlags , (const int8_t *)Bytes , SplitRnd.OutputFreq );
++
++	SplitRnd.pos_write = idx;
++	return nWords;
++}
++
++
++static void Sound_SplitRenderOutput(int Pos, int Nbr)
++{
++	static int16_t	Buffer[ SPLIT_OUTPUT_FRAMES ][2];
++	int		i , n;
++
++	while ( Nbr > 0 )
++	{
++		n = Nbr < SPLIT_OUTPUT_FRAMES ? Nbr : SPLIT_OUTPUT_FRAMES;
++		for ( i=0 ; i<n ; i++ )
++		{
++			Buffer[i][0] = AudioMixBuffer[ ( Pos+i ) & AUDIOMIXBUFFER_SIZE_MASK ][0];
++			Buffer[i][1] = AudioMixBuffer[ ( Pos+i ) & AUDIOMIXBUFFER_SIZE_MASK ][1];
++		}
++		SoundCore_Output ( Buffer[0] , n );
++		Pos += n;
++		Nbr -= n;
++	}
++}
++
++
++bool Sound_SplitPending(void)
++{
++	return __atomic_load_n ( &SplitPublished , __ATOMIC_ACQUIRE ) != SplitConsumed;
++}
++
++
++void Sound_SplitRender(void)
++{
++	uint32_t	Pos = SplitConsumed;			/* only written here */
++	uint32_t	LMC[ 7 ];
++	uint32_t	Cmd;
++	int		i;
++
++	if ( !Sound_SplitPending () )
++		return;
++
++	while ( __atomic_load_n ( &SplitPublished , __ATOMIC_ACQUIRE ) != Pos )
++	{
++		Cmd = SPLIT_WORD ( Pos );
++		switch ( Cmd & 0xf )
++		{
++			case SNDCMD_REG:
++				YM2149_ApplyReg ( ( Cmd >> 8 ) & 0xff , ( Cmd >> 16 ) & 0xff );
++				Pos += 1;
++				break;
++			case SNDCMD_RATE:
++				SplitRnd.Interval = SPLIT_WORD ( Pos+1 );
++				SplitRnd.OutputFreq = SPLIT_WORD ( Pos+2 );
++				Pos += 3;
++				break;
++			case SNDCMD_POS:
++				SplitRnd.pos_write = SPLIT_WORD ( Pos+1 );
++				Pos += 2;
++				break;
++			case SNDCMD_OUTPUT:
++				Sound_SplitRenderOutput ( SPLIT_WORD ( Pos+1 ) , SPLIT_WORD ( Pos+2 ) );
++				Pos += 3;
++				break;
++			case SNDCMD_LMC:
++				for ( i=0 ; i<7 ; i++ )
++					LMC[ i ] = SPLIT_WORD ( Pos+1+i );
++				DmaSnd_SplitSetLMC ( LMC );
++				Pos += 8;
++				break;
++			case SNDCMD_RUN:
++				Pos += Sound_SplitRenderRun ( Pos );
++				break;
++			default:					/* never happens */
++				Pos += 1;
++				break;
++		}
++		__atomic_store_n ( &SplitConsumed , Pos , __ATOMIC_RELEASE );
++	}
++
++	SoundCore_Signal ();					/* for Sound_SplitSync and Sound_SplitBegin */
++}
++#else
+ static int Sound_GenerateSamples(uint64_t CPU_Clock)
+ {
+ 	int	idx;
+@@ -1801,6 +2202,7 @@
+ //fprintf ( stderr , "sound_gen out nb=%d ym_pos_rd=%d ym_pos_wr=%d clock=%ld\n" , Sample_Nbr , YM_Buffer_250_pos_read , YM_Buffer_250_pos_write , CPU_Clock );
+ 	return Sample_Nbr;
+ }
++#endif
+ 
+ 
+ /*-----------------------------------------------------------------------*/
+@@ -1848,7 +2250,12 @@
+ 
+ 	/* Save to WAV file, if open */
+ 	if (bRecordingWav)
++	{
++#ifdef SOUND_SPLIT
++		Sound_SplitSync();
++#endif
+ 		WAVFormat_Update(AudioMixBuffer, pos_write_prev, Samples_Nbr);
++	}
+ }
+ 
+ 
+@@ -1880,6 +2287,9 @@
+ 	{
+ 		int Len;
+ 
++#ifdef SOUND_SPLIT
++		Sound_SplitSync();
++#endif
+ 		Len = AudioMixBuffer_pos_write - AudioMixBuffer_pos_write_avi;	/* number of generated samples for this frame */
+ 		if ( Len < 0 )
+ 			Len += AUDIOMIXBUFFER_SIZE;			/* end of ring buffer was reached */

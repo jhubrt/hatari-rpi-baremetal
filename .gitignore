@@ -1,0 +1,11 @@
+# généré
+*.o
+*.d
+*.elf
+*.lst
+*.img
+*.map
+gen/
+.netconfig-actuel.txt
+.netconfig-nouveau.txt
+/sdcard/

@@ -1,0 +1,140 @@
+--- a/src/cycInt.c
++++ b/src/cycInt.c
+@@ -335,6 +335,37 @@
+ }
+ 
+ 
++#ifdef CACHED_DIVISIONS
++/*-----------------------------------------------------------------------*/
++/**
++ * Convert a number of MFP cycles to internal cycles (see INT_CONVERT_TO_INTERNAL),
++ * keeping the last results to avoid most of the 64 bit divisions.
++ * An entry is only valid for the clock frequencies it was computed with.
++ */
++int CycInt_ConvertMFPCycles(int MFP_Cycles)
++{
++	static struct {
++		int		MFP_Cycles;
++		uint32_t	CPU_Freq;
++		uint32_t	MFP_Freq;
++		int		Internal;
++	} Cache[ 16 ];
++	unsigned int n = ( (uint32_t)MFP_Cycles ^ ( (uint32_t)MFP_Cycles >> 4 ) ^ ( (uint32_t)MFP_Cycles >> 8 ) ) & 15;
++
++	if ( Cache[ n ].MFP_Cycles != MFP_Cycles
++	  || Cache[ n ].CPU_Freq != MachineClocks.CPU_Freq_Emul
++	  || Cache[ n ].MFP_Freq != MachineClocks.MFP_Timer_Freq )
++	{
++		Cache[ n ].MFP_Cycles = MFP_Cycles;
++		Cache[ n ].CPU_Freq = MachineClocks.CPU_Freq_Emul;
++		Cache[ n ].MFP_Freq = MachineClocks.MFP_Timer_Freq;
++		Cache[ n ].Internal = (int)( ( (uint64_t)( (int64_t)MFP_Cycles << CYCINT_SHIFT ) * MachineClocks.CPU_Freq_Emul ) / MachineClocks.MFP_Timer_Freq );
++	}
++	return Cache[ n ].Internal;
++}
++
++
++#endif
+ /*-----------------------------------------------------------------------*/
+ /**
+  * Add interrupt from the time last one should have occurred.
+--- a/src/dmaSnd.c
++++ b/src/dmaSnd.c
+@@ -585,7 +585,23 @@
+ 
+ 	/* Compute ratio between DMA's sound frequency and host computer's sound frequency, */
+ 	/* use << 32 to simulate floating point precision */
++#ifdef CACHED_DIVISIONS
++	{
++		/* rpi-baremetal : avoid a 64 bit division on each call, the result rarely changes */
++		static int last_rate , last_freq;
++		static int64_t last_ratio;
++
++		if ( last_rate != DmaSnd_DetectSampleRate() || last_freq != nAudioFrequency )
++		{
++			last_rate = DmaSnd_DetectSampleRate();
++			last_freq = nAudioFrequency;
++			last_ratio = ( ((int64_t)last_rate) << 32 ) / nAudioFrequency;
++		}
++		FreqRatio = last_ratio;
++	}
++#else
+ 	FreqRatio = ( ((int64_t)DmaSnd_DetectSampleRate()) << 32 ) / nAudioFrequency;
++#endif
+ 
+ 	if (dma.soundMode & DMASNDMODE_MONO)
+ 	{
+--- a/src/includes/cycInt.h
++++ b/src/includes/cycInt.h
+@@ -52,9 +52,18 @@
+ #define	CYCINT_SHIFT		8
+ 
+ /* Convert CPU or MFP cycles to internal cycles */
++#ifndef CACHED_DIVISIONS
+ #define INT_CONVERT_TO_INTERNAL( cyc , type )	( type == INT_CPU_CYCLE ? (cyc) << CYCINT_SHIFT : \
+ 						type == INT_MFP_CYCLE ? (int)( ( (uint64_t)( (cyc) << CYCINT_SHIFT ) * MachineClocks.CPU_Freq_Emul ) / MachineClocks.MFP_Timer_Freq ) : \
+ 						(cyc) << ( nCpuFreqShift + CYCINT_SHIFT ) )
++#else
++/* rpi-baremetal : the 64 bit division is slow on a 32 bit ARM, and timers are restarted again and */
++/* again with the same values : CycInt_ConvertMFPCycles() keeps the last results (same formula) */
++#define INT_CONVERT_TO_INTERNAL( cyc , type )	( type == INT_CPU_CYCLE ? (cyc) << CYCINT_SHIFT : \
++						type == INT_MFP_CYCLE ? CycInt_ConvertMFPCycles ( (int)(cyc) ) : \
++						(cyc) << ( nCpuFreqShift + CYCINT_SHIFT ) )
++extern int	CycInt_ConvertMFPCycles(int MFP_Cycles);
++#endif
+ 
+ /* Convert internal cycles to real CPU or MFP cycles */
+ #define INT_CONVERT_FROM_INTERNAL( cyc , type )	( type == INT_CPU_CYCLE ? (cyc) >> CYCINT_SHIFT : \
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -1344,6 +1344,18 @@
+  * by 0x10000 and stored using 32 or 64 bits : upper bits are the integer part and
+  * lower 16 bits are the decimal part.
+  */
++#ifdef CACHED_DIVISIONS
++/* rpi-baremetal : total / interval with the same result as the 64 bit integer division, which is */
++/* slow on a 32 bit ARM. Here |total| <= 32768 * interval and interval < 2^25, so the double values are */
++/* exact, and a quotient that is not an integer is at least 2^-25 away from the next integer, much */
++/* more than the rounding error of the division (2^-38) : truncating gives the same integer. */
++static inline int YM2149_DivInterval ( int64_t total , uint32_t interval )
++{
++	double	d = (double)(int32_t)( total >> 32 ) * 4294967296.0 + (double)(uint32_t)total;
++	return (int)( d / (double)interval );
++}
++#endif
++
+  static ymsample	YM2149_Next_Resample_Weighted_Average_N ( void )
+ {
+ 	uint32_t	interval_fract;
+@@ -1351,7 +1363,19 @@
+ 	ymsample	sample;
+ 
+ 
++#ifdef CACHED_DIVISIONS
++	static uint32_t	last_interval , last_clock , last_freq;
++
++	if ( last_clock != (uint32_t)YM_ATARI_CLOCK_COUNTER || last_freq != (uint32_t)YM_REPLAY_FREQ )
++	{
++		last_clock = YM_ATARI_CLOCK_COUNTER;
++		last_freq = YM_REPLAY_FREQ;
++		last_interval = ( YM_ATARI_CLOCK_COUNTER * 0x10000LL ) / YM_REPLAY_FREQ;
++	}
++	interval_fract = last_interval;
++#else
+ 	interval_fract = ( YM_ATARI_CLOCK_COUNTER * 0x10000LL ) / YM_REPLAY_FREQ;	/* 'LL' ensure the div is made on 64 bits */
++#endif
+ 	total = 0;
+ 
+ //fprintf ( stderr , "next 1 clock=%d freq=%d interval=%x  %d\n" , YM_ATARI_CLOCK_COUNTER , YM_REPLAY_FREQ , interval_fract , YM_Buffer_250_pos_read );
+@@ -1378,7 +1402,11 @@
+ 	}
+ 
+ //fprintf ( stderr , "next 2 %d\n" , YM_Buffer_250_pos_read );
++#ifdef CACHED_DIVISIONS
++	sample = YM2149_DivInterval ( total , interval_fract );
++#else
+ 	sample = total / interval_fract;
++#endif
+ 	return sample;
+ }
+ 

@@ -1,0 +1,329 @@
+--- a/src/includes/screen.h
++++ b/src/includes/screen.h
+@@ -112,6 +112,10 @@
+ extern void Screen_ReturnFromFullScreen(void);
+ extern void Screen_ModeChanged(bool bForceChange);
+ extern bool Screen_Draw(void);
++#ifdef SCREEN_DRAW_SPLIT
++extern void Screen_DrawConvert(void);
++extern void Screen_DrawSplitStart(void);	/* provided by the host */
++#endif
+ extern void Screen_SetTextureScale(int width, int height, int win_width,
+                                    int win_height, bool bForceCreation);
+ extern void Screen_SetGenConvSize(int width, int height, bool bForceChange);
+--- a/src/includes/spec512.h
++++ b/src/includes/spec512.h
+@@ -16,5 +16,8 @@
+ extern void Spec512_StartScanLine(void);
+ extern void Spec512_EndScanLine(void);
+ extern void Spec512_UpdatePaletteSpan(void);
++#ifdef SCREEN_DRAW_SPLIT
++extern void Spec512_SnapshotFrame(void);
++#endif
+ 
+ #endif  /* HATARI_SPEC512_H */
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -99,6 +99,24 @@
+ int STScreenLineOffset[NUM_VISIBLE_LINES];         /* Offsets for ST screen lines eg, 0,160,320... */
+ static Uint16 HBLPalette[16], PrevHBLPalette[16];  /* Current palette for line, also copy of first line */
+ 
++#ifdef SCREEN_DRAW_SPLIT
++/* Conversion on another core (hatari-pi): Screen_Draw() only prepares the frame on the
++ * emulation core (Screen_DrawPrepare), then the host runs Screen_DrawConvert() on another
++ * core while the emulation fills the next frame. The host must not call any other screen
++ * function while a conversion runs. The converters only read data that the emulation does
++ * not rewrite during the next frame:
++ *  - palettes and masks of each line: pFrameBuffer->HBLPalettes/HBLPaletteMasks (copied by
++ *    Screen_ComparePaletteMask), not HBLPalettes/HBLPaletteMasks/pHBLPalettes;
++ *  - ST screen lines: 3 buffers rotate (written by video.c, converted, previous frame);
++ *  - Spectrum 512 tables: copied by Spec512_SnapshotFrame(). */
++static Uint8 *pDrawSTScreen;              /* pSTScreen for the converters */
++static Uint8 *pDrawSpareScreen;           /* third ST screen buffer */
++static void (*pDrawFunctionSplit)(void);
++static bool bDrawFullUpdate, bDrawForceFlip;
++static bool Screen_DrawPrepare(bool bForceFlip);
++void Screen_DrawConvert(void);
++#endif
++
+ static void (*ScreenDrawFunctionsNormal[3])(void); /* Screen draw functions */
+ 
+ static bool bScreenContentsChanged;     /* true if buffer changed and requires blitting */
+@@ -752,6 +770,11 @@
+ 	/* Allocate screen check workspace. */
+ 	FrameBuffer.pSTScreen = malloc(MAX_VDI_BYTES);
+ 	FrameBuffer.pSTScreenCopy = malloc(MAX_VDI_BYTES);
++#ifdef SCREEN_DRAW_SPLIT
++	pDrawSpareScreen = malloc(MAX_VDI_BYTES);
++	if (!pDrawSpareScreen)
++		FrameBuffer.pSTScreen = NULL;
++#endif
+ 	if (!FrameBuffer.pSTScreen || !FrameBuffer.pSTScreenCopy)
+ 	{
+ 		Main_ErrorExit("Failed to allocate frame buffer memory", NULL, -1);
+@@ -1136,7 +1159,12 @@
+ 	int y;
+ 
+ 	for (y = 0; y < NUM_VISIBLE_LINES; y++)
++	{
+ 		HBLPaletteMasks[y] |= PALETTEMASK_UPDATEFULL;
++#ifdef SCREEN_DRAW_SPLIT
++		pFrameBuffer->HBLPaletteMasks[y] |= PALETTEMASK_UPDATEFULL;
++#endif
++	}
+ }
+ 
+ 
+@@ -1148,6 +1176,9 @@
+ {
+ 	pSTScreen = pFrameBuffer->pSTScreen;          /* Source in ST memory */
+ 	pSTScreenCopy = pFrameBuffer->pSTScreenCopy;  /* Previous ST screen */
++#ifdef SCREEN_DRAW_SPLIT
++	pDrawSTScreen = pSTScreen;
++#endif
+ 	pPCScreenDest = sdlscrn->pixels;              /* Destination PC screen */
+ 
+ 	PCScreenBytesPerLine = sdlscrn->pitch;        /* Bytes per line */
+@@ -1248,6 +1279,114 @@
+  * @param  bForceFlip  Force screen update, even if contents did not change
+  * @return  true if screen contents changed
+  */
++#ifdef SCREEN_DRAW_SPLIT
++/**
++ * First half of Screen_DrawFrame, on the emulation core: compare palettes and resolutions,
++ * choose the converter, hand the ST screen buffer over to the converter.
++ * @return  false if there is nothing to convert
++ */
++static bool Screen_DrawPrepare(bool bForceFlip)
++{
++	int new_res;
++	void (*pDrawFunction)(void);
++	static bool bPrevFrameWasSpec512 = false;
++	Uint8 *pTmpScreen;
++
++	assert(!bUseVDIRes);
++
++	new_res = Screen_ComparePaletteMask(STRes);
++	Screen_DidResolutionChange(new_res);
++	if (pFrameBuffer->bFullUpdate)
++		Screen_SetFullUpdateMask();
++
++	Statusbar_OverlayRestore(sdlscrn);
++
++	if (ConfigureParams.Screen.DisableVideo || !Screen_Lock())
++		return false;
++
++	bScreenContentsChanged = false;
++	Screen_SetConvertDetails();
++
++	/* full update: taken now, so that a request during the conversion is kept for the next frame */
++	bDrawFullUpdate = pFrameBuffer->bFullUpdate;
++	pFrameBuffer->bFullUpdate = false;
++	pFrameBuffer->VerticalOverscanCopy = VerticalOverscan;
++
++	pDrawFunction = ScreenDrawFunctionsNormal[STRes];
++	if (Spec512_IsImage())
++	{
++		bPrevFrameWasSpec512 = true;
++		if (pDrawFunction==ConvertLowRes_320x32Bit)
++			pDrawFunction = ConvertLowRes_320x32Bit_Spec;
++		else if (pDrawFunction==ConvertLowRes_640x32Bit)
++			pDrawFunction = ConvertLowRes_640x32Bit_Spec;
++		else if (pDrawFunction==ConvertMediumRes_640x32Bit)
++			pDrawFunction = ConvertMediumRes_640x32Bit_Spec;
++		Spec512_SnapshotFrame();
++	}
++	else if (bPrevFrameWasSpec512)
++	{
++		Screen_SetFullUpdateMask();
++		bPrevFrameWasSpec512 = false;
++	}
++	pDrawFunctionSplit = pDrawFunction;
++	bDrawForceFlip = bForceFlip;
++
++	ConvertPalette = STRGBPalette;
++	ConvertPaletteSize = (STRes == ST_MEDIUM_RES) ? 4 : 16;
++
++	/* Rotate the 3 ST screen buffers: the frame just written is converted and becomes the
++	 * previous frame, the emulation writes the next frame into the spare buffer, and the
++	 * previous frame (compared during this conversion) becomes the spare buffer. */
++	pTmpScreen = pDrawSpareScreen;
++	pDrawSpareScreen = pFrameBuffer->pSTScreenCopy;
++	pFrameBuffer->pSTScreenCopy = pFrameBuffer->pSTScreen;
++	pFrameBuffer->pSTScreen = pTmpScreen;
++
++	return true;
++}
++
++/**
++ * Second half of Screen_DrawFrame, on any core: convert, status bar, show.
++ */
++void Screen_DrawConvert(void)
++{
++	SDL_Rect *sbar_rect;
++	SDL_Rect rects[2];
++	int count = 1;
++
++	if (bDrawFullUpdate)
++		Screen_ClearScreen();
++
++	if (pDrawFunctionSplit)
++		CALL_VAR(pDrawFunctionSplit);
++
++	Screen_UnLock();
++
++	Statusbar_OverlayBackup(sdlscrn);
++	sbar_rect = Statusbar_Update(sdlscrn, false);
++
++	if (bScreenContentsChanged || bDrawForceFlip || sbar_rect)
++	{
++		rects[0] = STScreenRect;
++		if (sbar_rect)
++		{
++			rects[1] = *sbar_rect;
++			count = 2;
++		}
++		Screen_UpdateRects(sdlscrn, count, rects);
++	}
++}
++
++/* synchronous version (forced refresh, emulation paused) */
++static bool Screen_DrawFrame(bool bForceFlip)
++{
++	if (!Screen_DrawPrepare(bForceFlip))
++		return false;
++	Screen_DrawConvert();
++	return bScreenContentsChanged;
++}
++#else
+ static bool Screen_DrawFrame(bool bForceFlip)
+ {
+ 	int new_res;
+@@ -1335,6 +1474,7 @@
+ 
+ 	return bScreenContentsChanged;
+ }
++#endif
+ 
+ 
+ /*-----------------------------------------------------------------------*/
+@@ -1348,8 +1488,15 @@
+ 		return false;
+ 	}
+ 
++#ifdef SCREEN_DRAW_SPLIT
++	/* prepare here, the host converts on another core (Screen_DrawSplitStart) */
++	if (Screen_DrawPrepare(false))
++		Screen_DrawSplitStart();
++	return true;
++#else
+ 	/* And draw (if screen contents changed) */
+ 	return Screen_DrawFrame(false);
++#endif
+ }
+ 
+ /**
+@@ -1516,7 +1663,11 @@
+ 	int i;
+ 
+ 	/* Copy palette and convert to RGB in display format */
++#ifdef SCREEN_DRAW_SPLIT
++	actHBLPal = pFrameBuffer->HBLPalettes + (y<<4);
++#else
+ 	actHBLPal = pHBLPalettes + (y<<4);    /* offset in palette */
++#endif
+ 	for (i=0; i<16; i++)
+ 	{
+ #if SDL_BYTEORDER == SDL_BIG_ENDIAN
+@@ -1525,7 +1676,11 @@
+ 		STRGBPalette[i] = ST2RGB[*actHBLPal++];
+ #endif
+ 	}
++#ifdef SCREEN_DRAW_SPLIT
++	ScrUpdateFlag = pFrameBuffer->HBLPaletteMasks[y];
++#else
+ 	ScrUpdateFlag = HBLPaletteMasks[y];
++#endif
+ 	return ScrUpdateFlag;
+ }
+ 
+@@ -1590,9 +1745,17 @@
+ 
+ /* Conversion routines */
+ 
++#ifdef SCREEN_DRAW_SPLIT
++#define pSTScreen pDrawSTScreen
++#define HBLPaletteMasks (pFrameBuffer->HBLPaletteMasks)
++#endif
+ #include "convert/low320x32.c"		/* LowRes To 320xH x 32-bit color */
+ #include "convert/low640x32.c"		/* LowRes To 640xH x 32-bit color */
+ #include "convert/med640x32.c"		/* MediumRes To 640xH x 32-bit color */
+ #include "convert/low320x32_spec.c"	/* LowRes Spectrum 512 To 320xH x 32-bit color */
+ #include "convert/low640x32_spec.c"	/* LowRes Spectrum 512 To 640xH x 32-bit color */
+ #include "convert/med640x32_spec.c"	/* MediumRes Spectrum 512 To 640xH x 32-bit color */
++#ifdef SCREEN_DRAW_SPLIT
++#undef pSTScreen
++#undef HBLPaletteMasks
++#endif
+--- a/src/spec512.c
++++ b/src/spec512.c
+@@ -227,6 +227,46 @@ void Spec512_StoreCyclePalette(Uint16 col, Uint32 addr)
+ }
+ 
+ 
++#ifdef SCREEN_DRAW_SPLIT
++/* Conversion on another core (see screen.c): the functions below only read a copy of the
++ * tables, made by Spec512_SnapshotFrame() on the emulation core, and copies of the video
++ * values that the emulation can change during the next frame. */
++static CYCLEPALETTE DrawCyclePalettes[(MAX_SCANLINES_PER_FRAME+1)*MAX_CYCLEPALETTES_PERLINE];
++static int DrawnCyclePalettes[(MAX_SCANLINES_PER_FRAME+1)];
++static int DrawVerticalOverscan, DrawnStartHBL, DrawnScanlinesPerFrame, DrawnCyclesPerLine;
++static int DrawnCpuFreqShift;
++
++void Spec512_SnapshotFrame(void)
++{
++	int i, nLines;
++
++	nLines = nScanlinesPerFrame + 1;
++	if (nLines > MAX_SCANLINES_PER_FRAME + 1)
++		nLines = MAX_SCANLINES_PER_FRAME + 1;
++	for (i = 0; i < nLines; i++)
++	{
++		DrawnCyclePalettes[i] = nCyclePalettes[i];
++		memcpy(&DrawCyclePalettes[i*MAX_CYCLEPALETTES_PERLINE],
++		       &CyclePalettes[i*MAX_CYCLEPALETTES_PERLINE],
++		       nCyclePalettes[i] * sizeof(CYCLEPALETTE));
++	}
++	DrawVerticalOverscan = VerticalOverscan;
++	DrawnStartHBL = nStartHBL;
++	DrawnScanlinesPerFrame = nScanlinesPerFrame;
++	DrawnCyclesPerLine = nCyclesPerLine;
++	DrawnCpuFreqShift = nCpuFreqShift;
++}
++
++#define CyclePalettes DrawCyclePalettes
++#define nCyclePalettes DrawnCyclePalettes
++#define VerticalOverscan DrawVerticalOverscan
++#define nStartHBL DrawnStartHBL
++#define nScanlinesPerFrame DrawnScanlinesPerFrame
++#define nCyclesPerLine DrawnCyclesPerLine
++#define nCpuFreqShift DrawnCpuFreqShift
++#define pHBLPalettes (pFrameBuffer->HBLPalettes)
++#endif
++
+ /*-----------------------------------------------------------------------*/
+ /**
+  * Begin palette calculation for Spectrum 512 style images,
+@@ -235,8 +275,12 @@ void Spec512_StartFrame(void)
+ {
+ 	int i;
+ 
++#ifndef SCREEN_DRAW_SPLIT	/* else the request, normally cancelled at the end of Screen_DrawFrame, */
++				/* would clear the whole screen at each frame (bPrevFrameWasSpec512 */
++				/* already does the update when returning from Spectrum 512) */
+ 	/* Set so screen gets full-update when returns from Spectrum 512 display */
+ 	Screen_SetFullUpdate();
++#endif
+ 
+ 	/* Set terminators on each line, so when scan during conversion we know when to stop */
+ 	for (i = 0; i < (nScanlinesPerFrame+1); i++)

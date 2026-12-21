@@ -1,0 +1,8 @@
+[submodule "circle-stdlib"]
+	path = circle-stdlib
+	url = https://github.com/smuehlst/circle-stdlib.git
+	ignore = dirty
+[submodule "third_party/hatari"]
+	path = third_party/hatari
+	url = https://framagit.org/hatari/hatari.git
+	ignore = dirty

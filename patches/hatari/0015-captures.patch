@@ -1,0 +1,131 @@
+diff --git a/src/configuration.c b/src/configuration.c
+index aa10d0c..38dbfd0 100644
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -949,8 +949,14 @@ static void Configuration_RestrictToStSte(void)
+ 	ConfigureParams.Sound.bEnableSoundSync = false;
+ 	if (ConfigureParams.DiskImage.nWriteProtection == WRITEPROT_AUTO)
+ 		ConfigureParams.DiskImage.nWriteProtection = WRITEPROT_ON;	/* same effect */
++#ifdef CAPTURE_HOST	/* BMP available (PNG is not) */
++	if (ConfigureParams.Screen.ScreenShotFormat != SCREEN_SNAPSHOT_XIMG
++	    && ConfigureParams.Screen.ScreenShotFormat != SCREEN_SNAPSHOT_NEO)
++		ConfigureParams.Screen.ScreenShotFormat = SCREEN_SNAPSHOT_BMP;
++#else
+ 	if (ConfigureParams.Screen.ScreenShotFormat != SCREEN_SNAPSHOT_XIMG)
+ 		ConfigureParams.Screen.ScreenShotFormat = SCREEN_SNAPSHOT_NEO;	/* no PNG, BMP */
++#endif
+ 	for (int i = 0; i < MAX_SCSI_DEVS; i++)
+ 		ConfigureParams.Scsi[i].bUseDevice = false;	/* TT and Falcon only */
+ #endif
+diff --git a/src/gui-sdl/dlgScreen.c b/src/gui-sdl/dlgScreen.c
+index 2105eef..3b5c94d 100644
+--- a/src/gui-sdl/dlgScreen.c
++++ b/src/gui-sdl/dlgScreen.c
+@@ -171,10 +171,18 @@ static SGOBJ windowdlg[] =
+ 	{ SGBOX,      0, 0,  1,12, 50,7, NULL },
+ 	{ SGBUTTON,   0, 0,  4,13, 14,1, "_Screenshot" },
+ 	SGUNUSED({ SGRADIOBUT, 0, 0, 21,13,  5,1, "PNG" }),
++#ifdef CAPTURE_HOST
++	{ SGRADIOBUT, 0, 0, 27,13,  5,1, "BMP" },
++#else
+ 	SGUNUSED({ SGRADIOBUT, 0, 0, 27,13,  5,1, "BMP" }),
++#endif
+ 	{ SGRADIOBUT, 0, 0, 33,13,  5,1, "NEO" },
+ 	{ SGRADIOBUT, 0, 0, 39,13,  5,1, "XIMG" },
++#ifdef CAPTURE_HOST	/* fixed directory */
++	{ SGTEXT,     0, 0,  4,15, 14,1, "Directory:" },
++#else
+ 	{ SGBUTTON,   0, 0,  4,15, 14,1, "Directory:" },
++#endif
+ 	{ SGTEXT,     0, 0, 21,15, sizeof(sScreenShotDir)-1,1, sScreenShotDir },
+ 	SGUNUSED({ SGBUTTON,   0, 0,  4,17, 14,1, NULL }),      /* Record text set later */
+ 	SGUNUSED({ SGCHECKBOX, 0, 0, 21,17, 16,1, "_Crop statusbar" }),
+diff --git a/src/gui-sdl/dlgSound.c b/src/gui-sdl/dlgSound.c
+index 8457b4a..70b34f2 100644
+--- a/src/gui-sdl/dlgSound.c
++++ b/src/gui-sdl/dlgSound.c
+@@ -63,10 +63,17 @@ static SGOBJ sounddlg[] =
+ 	{ SGRADIOBUT, 0,0, 28,12,  8,1, "_Linear" },
+ 
+ 	{ SGBOX,      0,0,  1,15, 38,7, NULL },
++#ifdef CAPTURE_HOST	/* rpi-baremetal : WAV only, numbered files in a fixed directory */
++	{ SGTEXT,     0,0, 14,16, 11,1, "Capture WAV" },
++	{ SGTEXT,     0,0,  2,17, 10,1, "File name:" },
++	{ SGTEXT,     0,0,  2,18, 34,1, dlgRecordName },
++	{ SGTEXT,     0,0,  0, 0,  0,1, "" },
++#else
+ 	{ SGTEXT,     0,0, 13,16, 14,1, "Capture YM/WAV" },
+ 	{ SGTEXT,     0,0,  2,17, 26,1, "File name (*.wav / *.ym):" },
+ 	{ SGTEXT,     0,0,  2,18, 34,1, dlgRecordName },
+ 	{ SGBUTTON,   0,0, 28,17,  8,1, " _Browse " },
++#endif
+ 	{ SGBUTTON,   0,0, 12,20, 16,1, NULL }, /* text set later, see below */
+ 
+ 	{ SGBUTTON, SG_DEFAULT, 0, 10,23, 20,1, "Back to main menu" },
+@@ -171,6 +178,9 @@ void Dialog_SoundDlg(void)
+ 				sounddlg[DLGSOUND_RECORD].txt =  RECORD_STOP;
+ 				Sound_BeginRecording(ConfigureParams.Sound.szYMCaptureFileName);
+ 			}
++#ifdef CAPTURE_HOST	/* not started : no USB drive */
++			sounddlg[DLGSOUND_RECORD].txt = Sound_AreWeRecording() ? RECORD_STOP : RECORD_START;
++#endif
+ 			break;
+ 		}
+ 	}
+diff --git a/src/includes/screenSnapShot.h b/src/includes/screenSnapShot.h
+index ee9a468..4757658 100644
+--- a/src/includes/screenSnapShot.h
++++ b/src/includes/screenSnapShot.h
+@@ -22,4 +22,8 @@ extern int ScreenSnapShot_SavePNG_ToFile(SDL_Surface *surface, int destw,
+ extern void ScreenSnapShot_SaveScreen(void);
+ extern void ScreenSnapShot_SaveToFile(const char *filename);
+ 
++#ifdef CAPTURE_HOST	/* rpi-baremetal : provided by the host (capture.c) */
++extern void Capture_HostScreenshot(const char *pFileName, bool bOK);
++#endif
++
+ #endif /* ifndef HATARI_SCREENSNAPSHOT_H */
+diff --git a/src/screenSnapShot.c b/src/screenSnapShot.c
+index 9c1ad57..0a15daf 100644
+--- a/src/screenSnapShot.c
++++ b/src/screenSnapShot.c
+@@ -593,7 +593,8 @@ void ScreenSnapShot_SaveScreen(void)
+ 
+ 	sprintf(szFileName, "%s/grab%4.4d.%s", path, nScreenShots, ext);
+ 
+-	if (savefn(szFileName) > 0)
++	const bool saved = savefn(szFileName) > 0;
++	if (saved)
+ 	{
+ 		/* use LOG_WARN also for success as users want to see the path */
+ 		Log_Printf(LOG_WARN, "%s screen dump saved to: %s", name, szFileName);
+@@ -602,6 +603,9 @@ void ScreenSnapShot_SaveScreen(void)
+ 	{
+ 		Log_Printf(LOG_WARN, "Failed to save %s screen dump to: %s!", name, szFileName);
+ 	}
++#ifdef CAPTURE_HOST
++	Capture_HostScreenshot(szFileName, saved);
++#endif
+ 
+ 	free(szFileName);
+ }
+diff --git a/src/sound.c b/src/sound.c
+index b87f91a..f14b5d8 100644
+--- a/src/sound.c
++++ b/src/sound.c
+@@ -2248,6 +2248,7 @@ void Sound_Update(uint64_t CPU_Clock)
+ 	/* Allow audio callback function to occur again */
+ 	Audio_Unlock();
+ 
++#ifndef CAPTURE_HOST	/* rpi-baremetal : samples kept in memory by the host (capture.c) */
+ 	/* Save to WAV file, if open */
+ 	if (bRecordingWav)
+ 	{
+@@ -2256,6 +2257,7 @@ void Sound_Update(uint64_t CPU_Clock)
+ #endif
+ 		WAVFormat_Update(AudioMixBuffer, pos_write_prev, Samples_Nbr);
+ 	}
++#endif
+ }
+ 
+ 

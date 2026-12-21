@@ -1,0 +1,132 @@
+diff --git a/src/configuration.c b/src/configuration.c
+index 38dbfd0..efa59cc 100644
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -946,6 +946,11 @@ static void Configuration_RestrictToStSte(void)
+ 	/* settings hidden in the dialogs (SGUNUSED) : no effect, or not available here */
+ 	sys->bPatchTimerD = false;		/* see TIMERD_SKIP_UNUSED */
+ 	ConfigureParams.Memory.TTRamSize_KB = 0;
++	if (ConfigureParams.Memory.STRamSize_KB > 4*1024	/* 5 to 14 : old format, in MB */
++	    || (ConfigureParams.Memory.STRamSize_KB > 4 && ConfigureParams.Memory.STRamSize_KB <= 14))
++		ConfigureParams.Memory.STRamSize_KB = 4*1024;
++	ConfigureParams.Printer.bEnablePrinting = false;
++	ConfigureParams.RS232.bEnableRS232 = false;
+ 	ConfigureParams.Sound.bEnableSoundSync = false;
+ 	if (ConfigureParams.DiskImage.nWriteProtection == WRITEPROT_AUTO)
+ 		ConfigureParams.DiskImage.nWriteProtection = WRITEPROT_ON;	/* same effect */
+diff --git a/src/gui-sdl/dlgDevice.c b/src/gui-sdl/dlgDevice.c
+index f80c08c..22e7eb1 100644
+--- a/src/gui-sdl/dlgDevice.c
++++ b/src/gui-sdl/dlgDevice.c
+@@ -51,36 +51,42 @@ static char dlgRs232InName[MAX_DLG_FILENAME];
+ static char dlgMidiInName[MAX_DLG_FILENAME];
+ static char dlgMidiOutName[MAX_DLG_FILENAME];
+ 
++/* rpi-baremetal : printer and RS232 to a file are hidden, MIDI takes their place */
++#ifdef GUI_HIDE_UNUSED
++#define DEVDLG_Y(y)	((y) - 12)
++#else
++#define DEVDLG_Y(y)	(y)
++#endif
++
+ /* The devices dialog: */
+ static SGOBJ devicedlg[] =
+ {
+-	{ SGBOX, 0, 0, 0,0, 52,24, NULL },
++	{ SGBOX, 0, 0, 0,0, 52,DEVDLG_Y(24), NULL },
+ 	{ SGTEXT, 0, 0, 20,1, 13,1, "Devices setup" },
+ 
+-	{ SGBOX, 0, 0, 1,3, 50,4, NULL },
+- 	{ SGCHECKBOX, 0, 0,  2,3, 26,1, "Enable _printer emulation" },
+- 	{ SGTEXT, 0, 0, 2,5, 10,1, "Print to file:" },
+- 	{ SGBUTTON,   0, 0, 42,5,  8,1, "_Browse" },
+- 	{ SGTEXT, 0, 0, 3,6, 46,1, dlgPrinterName },
+-
+-	{ SGBOX, 0, 0, 1,8, 50,6, NULL },
+- 	{ SGCHECKBOX, 0, 0,  2,8, 24,1, "Enable _RS232 emulation" },
+- 	{ SGTEXT, 0, 0, 2,10, 10,1, "Write RS232 output to file:" },
+- 	{ SGBUTTON,   0, 0, 42,10, 8,1, "Br_owse" },
+- 	{ SGTEXT, 0, 0, 3,11, 46,1, dlgRs232OutName },
+- 	{ SGTEXT, 0, 0, 2,12, 10,1, "Read RS232 input from file:" },
+- 	{ SGBUTTON,   0, 0, 42,12, 8,1, "Bro_wse" },
+- 	{ SGTEXT, 0, 0, 3,13, 46,1, dlgRs232InName },
+-
+-	{ SGBOX, 0, 0, 1,15, 50,6, NULL },
+- 	{ SGCHECKBOX, 0, 0, 2,15, 23,1, "Enable _MIDI emulation" },
++	SGUNUSED({ SGBOX, 0, 0, 1,3, 50,4, NULL }),
++	SGUNUSED({ SGCHECKBOX, 0, 0,  2,3, 26,1, "Enable _printer emulation" }),
++	SGUNUSED({ SGTEXT, 0, 0, 2,5, 10,1, "Print to file:" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 42,5,  8,1, "_Browse" }),
++	SGUNUSED({ SGTEXT, 0, 0, 3,6, 46,1, dlgPrinterName }),
++	SGUNUSED({ SGBOX, 0, 0, 1,8, 50,6, NULL }),
++	SGUNUSED({ SGCHECKBOX, 0, 0,  2,8, 24,1, "Enable _RS232 emulation" }),
++	SGUNUSED({ SGTEXT, 0, 0, 2,10, 10,1, "Write RS232 output to file:" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 42,10, 8,1, "Br_owse" }),
++	SGUNUSED({ SGTEXT, 0, 0, 3,11, 46,1, dlgRs232OutName }),
++	SGUNUSED({ SGTEXT, 0, 0, 2,12, 10,1, "Read RS232 input from file:" }),
++	SGUNUSED({ SGBUTTON,   0, 0, 42,12, 8,1, "Bro_wse" }),
++	SGUNUSED({ SGTEXT, 0, 0, 3,13, 46,1, dlgRs232InName }),
++
++	{ SGBOX, 0, 0, 1,DEVDLG_Y(15), 50,6, NULL },
++ 	{ SGCHECKBOX, 0, 0, 2,DEVDLG_Y(15), 23,1, "Enable _MIDI emulation" },
+ #ifndef HAVE_PORTMIDI
+- 	{ SGTEXT, 0, 0, 2,17, 26,1, "Read MIDI input from file:" },
+- 	{ SGBUTTON,   0, 0, 42,17, 8,1, "Brow_se" },
+- 	{ SGTEXT, 0, 0, 3,18, 46,1, dlgMidiInName },
+- 	{ SGTEXT, 0, 0, 2,19, 26,1, "Write MIDI output to file:" },
+- 	{ SGBUTTON,   0, 0, 42,19, 8,1, "Brows_e" },
+- 	{ SGTEXT, 0, 0, 3,20, 46,1, dlgMidiOutName },
++ 	{ SGTEXT, 0, 0, 2,DEVDLG_Y(17), 26,1, "Read MIDI input from file:" },
++ 	{ SGBUTTON,   0, 0, 42,DEVDLG_Y(17), 8,1, "Brow_se" },
++ 	{ SGTEXT, 0, 0, 3,DEVDLG_Y(18), 46,1, dlgMidiInName },
++ 	{ SGTEXT, 0, 0, 2,DEVDLG_Y(19), 26,1, "Write MIDI output to file:" },
++ 	{ SGBUTTON,   0, 0, 42,DEVDLG_Y(19), 8,1, "Brows_e" },
++ 	{ SGTEXT, 0, 0, 3,DEVDLG_Y(20), 46,1, dlgMidiOutName },
+ #else
+  	{ SGTEXT, 0, 0, 5,17, 7,1, "input:" },
+ 	{ SGBUTTON, 0, 0,  12,17, 3,1, "\x04", SG_SHORTCUT_LEFT },
+@@ -93,7 +99,7 @@ static SGOBJ devicedlg[] =
+ 	{ SGBOX, 0, 0, 18,19, 32,1, NULL },
+ 	{ SGTEXT, 0, 0, 19,19, 30,1, dlgMidiOutName },
+ #endif
+- 	{ SGBUTTON, SG_DEFAULT, 0, 16,22, 20,1, "Back to main menu" },
++ 	{ SGBUTTON, SG_DEFAULT, 0, 16,DEVDLG_Y(22), 20,1, "Back to main menu" },
+ 	{ SGSTOP, 0, 0, 0,0, 0,0, NULL }
+ };
+ 
+@@ -117,14 +123,18 @@ void Dialog_DeviceDlg(void)
+ 		devicedlg[DEVDLG_PRNENABLE].state |= SG_SELECTED;
+ 	else
+ 		devicedlg[DEVDLG_PRNENABLE].state &= ~SG_SELECTED;
++#ifndef GUI_HIDE_UNUSED
+ 	File_ShrinkName(dlgPrinterName, ConfigureParams.Printer.szPrintToFileName, devicedlg[DEVDLG_PRNFILENAME].w);
++#endif
+ 
+ 	if (ConfigureParams.RS232.bEnableRS232)
+ 		devicedlg[DEVDLG_RS232ENABLE].state |= SG_SELECTED;
+ 	else
+ 		devicedlg[DEVDLG_RS232ENABLE].state &= ~SG_SELECTED;
++#ifndef GUI_HIDE_UNUSED
+ 	File_ShrinkName(dlgRs232OutName, ConfigureParams.RS232.szOutFileName, devicedlg[DEVDLG_RS232OUTNAME].w);
+ 	File_ShrinkName(dlgRs232InName, ConfigureParams.RS232.szInFileName, devicedlg[DEVDLG_RS232INNAME].w);
++#endif
+ 
+ 	if (ConfigureParams.Midi.bEnableMidi)
+ 		devicedlg[DEVDLG_MIDIENABLE].state |= SG_SELECTED;
+diff --git a/src/gui-sdl/dlgMemory.c b/src/gui-sdl/dlgMemory.c
+index 93af477..619feb9 100644
+--- a/src/gui-sdl/dlgMemory.c
++++ b/src/gui-sdl/dlgMemory.c
+@@ -57,9 +57,9 @@ static SGOBJ memorydlg[] =
+ 	{ SGRADIOBUT, 0, 0, 18,5, 9,1, "  _2 MiB" },
+ 	{ SGRADIOBUT, 0, 0, 18,6, 9,1, "2._5 MiB" },
+ 	{ SGRADIOBUT, 0, 0, 18,7, 9,1, "  _4 MiB" },
+-	{ SGRADIOBUT, 0, 0, 29,4, 9,1, " _8 MiB" },
+-	{ SGRADIOBUT, 0, 0, 29,5, 9,1, "1_0 MiB" },
+-	{ SGRADIOBUT, 0, 0, 29,6, 9,1, "14 _MiB" },
++	SGUNUSED({ SGRADIOBUT, 0, 0, 29,4, 9,1, " _8 MiB" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 29,5, 9,1, "1_0 MiB" }),
++	SGUNUSED({ SGRADIOBUT, 0, 0, 29,6, 9,1, "14 _MiB" }),
+ 	SGUNUSED({ SGTEXT,     0, 0,  4,9,12,1, "TT-RAM size:" }),
+ 	SGUNUSED({ SGBUTTON,   0, 0, 18,9, 1,1, "\x04", SG_SHORTCUT_LEFT }),
+ 	SGUNUSED({ SGTEXT,     0, 0, 20,9, 4,1, sTTRamSize }),

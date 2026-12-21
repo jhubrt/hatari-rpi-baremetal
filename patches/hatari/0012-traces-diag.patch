@@ -1,0 +1,38 @@
+--- a/src/cpu/newcpu.c
++++ b/src/cpu/newcpu.c
+@@ -2606,6 +2606,12 @@
+ 				}
+ 			}
+ 		}
++#ifdef DIAG_TRACE
++		{
++			extern void Diag_MaskChange(int oldmask, int newmask);
++			Diag_MaskChange(regs.intmask, newimask);
++		}
++#endif
+ 		regs.intmask = newimask;
+ 	}
+ 
+@@ -3791,6 +3797,9 @@
+ static void ExceptionX (int nr, uaecptr address, uaecptr oldpc)
+ {
+ 	uaecptr pc = m68k_getpc();
++#ifdef DIAG_TRACE
++	uae_u16 diag_sr = M68000_GetSR();
++#endif
+ 	regs.exception = nr;
+ 	regs.loop_mode = 0;
+ 
+@@ -3867,6 +3876,12 @@
+ 		}
+ 	}
+ 	regs.exception = 0;
++#ifdef DIAG_TRACE
++	{
++		extern void Diag_Exception(int nr, uint32_t oldpc, uint32_t newpc, uint16_t sr);
++		Diag_Exception(nr, pc, m68k_getpc(), diag_sr);
++	}
++#endif
+ 	if (cpu_tracer) {
+ 		cputrace.state = 0;
+ 	}

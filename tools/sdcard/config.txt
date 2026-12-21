@@ -1,0 +1,21 @@
+# Hatari sur Raspberry Pi 3, demarrage direct (sans chargeur)
+
+# 32 bits
+arm_64bit=0
+initial_turbo=0
+
+# Ecran 1920x1080 a 60 Hz, accepte par tous les ecrans. L'image 960x540 est agrandie
+# exactement x2. Defilement regulier des programmes europeens (50 Hz) : hdmi_mode=31
+# (1920x1080 a 50 Hz), si l'ecran l'accepte.
+disable_overscan=1
+hdmi_group=1
+hdmi_mode=16
+
+# Demarrage plus rapide
+boot_delay=0
+disable_splash=1
+# Firmware allege (start_cd.elf) ; en cas de probleme, enlever cette ligne : start.elf est utilise
+gpu_mem=16
+
+[all]
+kernel=hatari.img
