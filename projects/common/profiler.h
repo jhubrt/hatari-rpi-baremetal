@@ -35,8 +35,12 @@
 #define PROFILER_ALL_CORES	0xFu
 
 // sur le cœur mesuré ; presque gratuits quand aucune mesure n'est en cours
+#ifndef PROFILER_DISABLED
 void Profiler_BeginWork (void);
 void Profiler_EndWork (void);
+#endif
+
+#ifndef PROFILER_DISABLED
 
 // cœur 0 : mesure les cœurs de nCoreMask ; false si elle est refusée (raison dans le journal)
 bool Profiler_Start (unsigned nCoreMask, unsigned nSeconds);
@@ -52,4 +56,14 @@ void Profiler_Poll (void (*pAlive) (void) = 0);
 // résultat en cours d'envoi : ne rien écrire d'autre sur le port série
 bool Profiler_IsDumping (void);
 
+#else	// PROFILER_DISABLED : profileur non compilé (profiler.o absent), appels sans effet
+
+static inline void Profiler_BeginWork (void) {}
+static inline void Profiler_EndWork (void) {}
+static inline bool Profiler_Start (unsigned, unsigned) { return false; }
+static inline bool Profiler_Command (const char *, unsigned) { return false; }
+static inline void Profiler_Poll (void (*) (void) = 0) {}
+static inline bool Profiler_IsDumping (void) { return false; }
+
+#endif
 #endif

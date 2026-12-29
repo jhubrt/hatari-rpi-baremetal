@@ -75,7 +75,11 @@ void HostInput_Flush (void);			/* cœur 0, régulièrement */
  * du cœur 1 ; le cœur 0 signale un cœur 1 sans battement depuis 3 s (HostCore0_Poll) */
 extern volatile unsigned g_nCore1Beat;
 extern const char *volatile g_pCore1Where;
+#ifdef DEV_TOOLS
 #define HOST_BEAT(where)	do { g_pCore1Where = (where); g_nCore1Beat++; } while (0)
+#else
+#define HOST_BEAT(where)	do { } while (0)
+#endif
 void FatProxy_LogState (void);
 void FatProxy_LogCache (void);			/* cœur 0 */
 void FatProxy_PollHardDisk (void);		/* cœur 0, régulièrement : écriture différée */
@@ -98,8 +102,13 @@ int FatProxy_HardDiskPresent (void);			/* 1 : support du disque dur monté */
 /* idem pour le cœur 0, surveillé par le cœur 3 (watchdog.cpp) */
 extern volatile unsigned g_nCore0Beat;
 extern const char *volatile g_pCore0Where;
+#ifdef DEV_TOOLS
 #define HOST_BEAT0(where)	do { g_pCore0Where = (where); g_nCore0Beat++; } while (0)
 void Watchdog_Poll (void);
+#else
+#define HOST_BEAT0(where)	do { } while (0)
+static inline void Watchdog_Poll (void) {}
+#endif
 
 /* soundcore.cpp : son de Hatari sur le cœur 3 (patch 0009, SOUND_SPLIT) et surveillant. Run :
  * boucle du cœur 3 ; Stats : µs de calcul (somme, maximum d'un passage) et d'attente du

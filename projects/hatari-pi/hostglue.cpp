@@ -129,6 +129,7 @@ int __wrap_gettimeofday (struct timeval *pTimeVal, void *pTimeZone)
 	return 0;
 }
 
+#ifdef DEV_TOOLS
 // --- commandes sur le port série (tools/serie.sh), lues par le cœur 0 ---------------------
 //   reboot : enregistre les disquettes modifiées, puis redémarre le Pi (retour au chargeur
 //            Ethernet) ; refusé si l'enregistrement échoue
@@ -166,6 +167,7 @@ static void WatchCore1 (void)
 		LogCore1State ("bloqué depuis 3 s");
 	}
 }
+#endif	// DEV_TOOLS
 
 // fréquence ARM mesurée et température, pour le panneau (lues toutes les secondes)
 volatile unsigned g_nHostMHz, g_nHostTempC, g_nEmuSpeedPct;
@@ -190,6 +192,7 @@ static void UpdateHostClock (void)
 	g_nHostTempC = CCPUThrottle::Get ()->GetTemperature ();
 }
 
+#ifdef DEV_TOOLS
 // commande « reboot » : le cœur 1 enregistre d'abord les disquettes modifiées (à la fin de
 // l'image en cours ; jamais si l'interface est ouverte ou si le cœur 1 est bloqué : délai de
 // 30 s). Pendant ce temps, le cœur 0 sert les fichiers comme d'habitude.
@@ -241,6 +244,7 @@ static void PollReboot (void)
 					" redémarrage (« reboot force » : perdre les modifications)");
 	}
 }
+#endif	// DEV_TOOLS
 
 #ifdef DIAG_TRACE
 // traces envoyées ligne par ligne, une toutes les 12 ms au plus (115200 bauds)
@@ -262,11 +266,12 @@ void HostCore0_Poll (void)
 #ifdef DIAG_TRACE
 	DiagPoll ();
 #endif
-	WatchCore1 ();
-	PollReboot ();
 	HostInput_Flush ();
 	UpdateHostClock ();
 	HostAudio_Poll ();
+#ifdef DEV_TOOLS
+	WatchCore1 ();
+	PollReboot ();
 	Profiler_Poll ([] () { HOST_BEAT0 ("Profiler_Poll"); });
 
 	static CDevice *pSerial = CDeviceNameService::Get ()->GetDevice ("ttyS1", FALSE);
@@ -324,6 +329,7 @@ void HostCore0_Poll (void)
 			}
 		}
 	}
+#endif	// DEV_TOOLS
 }
 
 // --- écran -------------------------------------------------------------------------------
@@ -587,10 +593,16 @@ struct TStats
 	}
 };
 
+#ifdef DEV_TOOLS
 static bool s_bBench;			// mode banc (--bench-vbls)
 static unsigned s_nTotalVBLs = 0;
-static unsigned s_nBlockVBLs = 0;
 static unsigned s_nWarmupBlocks = 3;
+#else
+static const bool s_bBench = false;
+static const unsigned s_nTotalVBLs = 0;
+static const unsigned s_nWarmupBlocks = 3;
+#endif
+static unsigned s_nBlockVBLs = 0;
 
 static bool s_bMeasuring;		// faux pendant la première image (pas de départ)
 static u32 s_nFrameStart;
@@ -603,6 +615,7 @@ static unsigned s_TotalMHz[2];
 static u64 s_nLastVBLUs;		// régularité de la cadence (mode normal)
 static u32 s_nPeriodMin = ~0u, s_nPeriodMax;
 
+#ifdef DEV_TOOLS
 // --- échantillonnage du PC du 68000 (100 Hz, interruption du timer de Circle) -------------
 // Par bloc : adresses regroupées par 64 octets, les plus fréquentes affichées.
 
@@ -703,6 +716,7 @@ static void PCPrintAndClear (void)
 	memset (s_nPCIPL, 0, sizeof s_nPCIPL);
 	s_bSampling = true;
 }
+#endif	// DEV_TOOLS
 
 // fréquence réellement mesurée par le firmware (pas celle demandée), température et état
 // de bridage (PROPTAG_GET_THROTTLED : bit 0 sous-tension, 1 fréquence plafonnée, 2 bridé,
@@ -870,11 +884,13 @@ void __wrap_Main_WaitOnVbl (void)
 		snprintf (Title, sizeof Title, "bloc %2u %2dMHz%s", s_nBlock, BenchInfo_CpuFreq (),
 			  BenchInfo_CycleExact () ? " CE" : "");
 		s_Block.Print (Title, s_nBlockMHz);
+#ifdef DEV_TOOLS
 		if (s_bBench)
 		{
 			PCPrintAndClear ();
 		}
 		else
+#endif
 		{
 			CLogger::Get ()->Write (From, LogNotice, "   période entre VBL : %u à %u us"
 						" (cœur %u)", s_nPeriodMin, s_nPeriodMax,
@@ -971,6 +987,7 @@ static int ReadArgs (char **ppArgv)
 
 	// options du banc : retirées avant de passer la liste à Hatari
 	int nOut = 1;
+#ifdef DEV_TOOLS
 	for (int i = 1; i < nArgc; i++)
 	{
 		unsigned *pValue = 0;
@@ -989,6 +1006,9 @@ static int ReadArgs (char **ppArgv)
 	ppArgv[nOut] = 0;
 
 	s_bBench = s_nTotalVBLs > 0;
+#else
+	nOut = nArgc;
+#endif
 	if (!s_bBench)
 	{
 		memmove (&ppArgv[1], &ppArgv[2], (nOut - 1) * sizeof *ppArgv);	// sans --benchmark
@@ -1028,12 +1048,14 @@ int HostBench_Run (void)
 	}
 
 	CycleCounterInit ();
+#ifdef DEV_TOOLS
 	if (s_bBench)
 	{
 		// échantillonnage du PC du 68000 (100 Hz, cœur 0) : affiché en mode banc seulement
 		CTimer::Get ()->RegisterPeriodicHandler (PCSampleHandler);
 		s_bSampling = true;
 	}
+#endif
 	s_nBlock = 0;
 	SetBlockSpeed ();
 
@@ -1053,7 +1075,9 @@ int HostBench_Run (void)
 	}
 
 	int nResult = hatari_main (nArgc, Argv);
+#ifdef DEV_TOOLS
 	s_bSampling = false;
+#endif
 
 	CLogger::Get ()->Write (From, LogNotice, "bilan hors démarrage :");
 	s_Total[0].Print ("total  ", s_TotalMHz[0]);

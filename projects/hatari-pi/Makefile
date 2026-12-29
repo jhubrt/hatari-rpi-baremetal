@@ -50,7 +50,7 @@ CPU_GEN_SRCS = cpuemu_0.c cpuemu_11.c cpuemu_13.c cpuemu_40.c cpuemu_50.c cpustb
 HATARI_OBJS = $(patsubst %.c,%.o,$(HATARI_SRCS) $(DEBUG_SRCS) $(FALCON_SRCS) $(GUI_SRCS) \
 		$(CPU_SRCS) $(CPU_GEN_SRCS))
 
-OBJS	= pimain.o kernel.o hostglue.o hostinput.o hostaudio.o videocore.o soundcore.o panel.o fatproxy.o watchdog.o profiler.o disksave.o diskcache.o floppysave.o soundrec.o capture.o benchinfo.o sdl_fake.o posix.o $(HATARI_OBJS)
+OBJS	= pimain.o kernel.o hostglue.o hostinput.o hostaudio.o videocore.o soundcore.o panel.o fatproxy.o disksave.o diskcache.o floppysave.o soundrec.o capture.o benchinfo.o sdl_fake.o posix.o $(HATARI_OBJS)
 
 VPATH	+= $(HATARI) $(HATARI)/debug $(HATARI)/falcon $(HATARI)/gui-sdl $(HATARI)/cpu \
 	   $(HATARI)/cpu/softfloat $(HATARI)/cpu/machdep compat $(GEN) $(ROOT)/projects/common
@@ -84,6 +84,25 @@ DEFINE	+= -DTIMERD_SKIP_UNUSED
 # images de disquettes modifiées enregistrées par floppysave.c (patches/hatari/0010) : à
 # l'ouverture de l'interface (F12) et à l'éjection, .ST et .MSA seulement
 DEFINE	+= -DFLOPPY_SAVE_HOST
+
+# outils de développement par le port série : commandes (reboot, etat, profil), profileur,
+# surveillant du cœur 3, mode banc (--bench-*), et les options SOUND_PROFILE et DIAG.
+# 0 : version publique, pour un Pi sans câble série ni Ethernet ; le journal reste.
+# Après un changement : make clean
+DEV_TOOLS ?= 0
+ifeq ($(strip $(DEV_TOOLS)),1)
+DEFINE	+= -DDEV_TOOLS
+OBJS	+= watchdog.o profiler.o
+else
+DEFINE	+= -DPROFILER_DISABLED
+ifneq ($(strip $(SOUND_PROFILE)$(DIAG)),)
+ifneq ($(strip $(SOUND_PROFILE)$(DIAG)),00)
+ifneq ($(strip $(SOUND_PROFILE)$(DIAG)),0)
+$(error SOUND_PROFILE et DIAG demandent DEV_TOOLS=1)
+endif
+endif
+endif
+endif
 
 # répartition du temps du son dans le journal (patches/hatari/0006) :
 #   make -B SOUND_PROFILE=1 sound.o hostglue.o && make SOUND_PROFILE=1
