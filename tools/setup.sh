@@ -1,8 +1,11 @@
 #!/bin/bash
-# setup.sh : à lancer une fois après le clone. Récupère les sous-modules, applique les patches,
-# configure et compile circle-stdlib (newlib et Circle) pour le Pi 3 en 32 bits. Peut être
-# relancé : les patches déjà appliqués sont ignorés.
+# setup.sh [MODELE] : à lancer une fois après le clone. Récupère les sous-modules, applique les
+# patches, configure et compile circle-stdlib (newlib et Circle) en 32 bits pour un modèle de
+# Raspberry Pi : 2, 3 (défaut) ou 4. Un clone ne sert qu'à un modèle : pour un autre, en faire
+# un second. Peut être relancé : les patches déjà appliqués sont ignorés.
 set -e
+model=${1:-3}
+case $model in 2|3|4) ;; *) echo "modèle 2, 3 ou 4 attendu : $model" >&2; exit 1 ;; esac
 cd "$(dirname "$0")/.."
 root=$PWD
 
@@ -42,7 +45,16 @@ cd circle-stdlib
 # -o ajoute « -D... » aux options de compilation de newlib et de Circle ; on y joint
 # -fmacro-prefix-map, pour que les messages d'assertion (donc l'image) ne contiennent pas le
 # chemin de ce dossier. Le chemin du dépôt ne doit pas contenir d'espace.
-[ -f Config.mk ] || ./configure -r 3 -p arm-none-eabi- -o "HATARI_PI -fmacro-prefix-map=$root/="
+if [ -f Config.mk ]; then
+	conf=$(sed -n 's/^RASPPI *= *//p' libs/circle/Config.mk)
+	[ "$conf" = "$model" ] || {
+		echo "circle-stdlib est déjà configuré pour le Pi $conf : utiliser un autre clone" \
+		     "pour le Pi $model" >&2
+		exit 1
+	}
+else
+	./configure -r "$model" -p arm-none-eabi- -o "HATARI_PI -fmacro-prefix-map=$root/="
+fi
 make -j"$(nproc)" MAKEINFO=true -f Makefile -f ../tools/circle.mk circle-sans-wlan
 
 echo

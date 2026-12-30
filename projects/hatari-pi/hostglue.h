@@ -98,6 +98,13 @@ void FatProxy_FormatState (char *pBuffer, unsigned nSize);
 int FatProxy_MakeCaptureDir (void);	/* /usb/CAPTURE (captures) ; 0 ou errno */
 int FatProxy_IsHardDiskPath (const char *pPath);	/* 1 : chemin sur /hd */
 int FatProxy_HardDiskPresent (void);			/* 1 : support du disque dur monté */
+int FatProxy_PathVolume (const char *pPath);		/* 0 : carte SD, 1 + support USB, -1 : absent */
+void FatProxy_SetHardDiskActive (int bActive);		/* cœur 1 : émulation du disque dur dans /hd */
+/* règle des volumes (benchinfo.c) : le disque dur n'est jamais sur le volume de Hatari ni sur
+ * celui d'une disquette ou des captures */
+int HardDiskRule_Refused (const char *pPath, const char *pWhat);	/* 1 : refusé, alerte */
+void HardDiskRule_ShowPending (void);			/* cœur 1, à chaque image */
+void BenchInfo_SetMegaSteCtrl (int nValue);		/* cœur 1 : écrit $ff8e21 (Mega STE) */
 
 /* idem pour le cœur 0, surveillé par le cœur 3 (watchdog.cpp) */
 extern volatile unsigned g_nCore0Beat;

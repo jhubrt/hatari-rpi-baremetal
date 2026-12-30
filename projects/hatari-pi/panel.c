@@ -227,19 +227,19 @@ static void ReadState (TPanelState *st)
 	st->recording = bRecordingYM || bRecordingWav || Avi_AreWeRecording ();
 	Statusbar_GetJoysticksText (st->joy);
 	FDC_Get_Statusbar_Text (st->fdc, sizeof st->fdc);
-	/* message par défaut de Hatari : « 8MHz(CE)/- 1MB ST(WS3), ... » ; le processeur est
-	 * toujours un 68000 à 8 MHz sans FPU (patch 0002) : tout ce qui précède la mémoire est
-	 * retiré (jusqu'au premier espace) */
+	/* message par défaut de Hatari : « 8MHz(CE)/- 1MB ST(WS3), ... » ; toujours un 68000
+	 * sans FPU (patch 0002) : la partie FPU (« /- ») est retirée, la fréquence (8 ou 16 MHz
+	 * en Mega STE) et le mode du processeur (CE : cycle exact, PF : prefetch) restent */
 	const char *msg = Statusbar_GetMessage (ticks);
 	const char *p = msg;
 	while (*p >= '0' && *p <= '9')
 		p++;
-	if (p != msg && strncmp (p, "MHz", 3) == 0)
-	{
-		const char *space = strchr (p, ' ');
-		msg = space != NULL ? space + 1 : p + 3;
-	}
-	strncpy (st->msg, msg, sizeof st->msg - 1);
+	const char *slash = p != msg && strncmp (p, "MHz", 3) == 0 ? strchr (p, '/') : NULL;
+	const char *space = slash != NULL ? strchr (p, ' ') : NULL;
+	if (space != NULL && slash < space)
+		snprintf (st->msg, sizeof st->msg, "%.*s%s", (int) (slash - msg), msg, space);
+	else
+		strncpy (st->msg, msg, sizeof st->msg - 1);
 	if (st->fastforward)
 		st->speed = (int) g_nEmuSpeedPct;
 	st->host_mhz = (int) g_nHostMHz;

@@ -60,8 +60,8 @@ INCLUDE	+= -I . -I compat -I $(GEN) -I $(HATARI)/includes -I $(HATARI)/debug -I 
 	   -I $(HATARI)/cpu -I $(HATARI)/cpu/softfloat -I $(HATARI)/gui-sdl -I $(HATARI) \
 	   $(CIRCLE_STDLIB_INCLUDES) -I $(ROOT)/projects/common
 
-# CPU_68000_ONLY : patches/hatari/0001 ; MACHINES_ST_STE_ONLY : 0002 (ST et STE seulement,
-# décision du 2026-12-13 : pas de Mega STE à 16 MHz en temps réel)
+# CPU_68000_ONLY : patches/hatari/0001 ; MACHINES_ST_STE_ONLY : 0002 et 0019 (ST, Mega ST,
+# STE et Mega STE ; TT et Falcon ramenés au STE)
 DEFINE	+= -DCPU_68000_ONLY -DMACHINES_ST_STE_ONLY -DST_LINES_NOT_DOUBLED -DST_MAX_LINES=270 -DSTATUSBAR_STATE_API -DSCREEN_DRAW_SPLIT
 
 # chemins relatifs dans les messages d'assertion : sinon l'image contient le dossier personnel
@@ -84,6 +84,12 @@ DEFINE	+= -DTIMERD_SKIP_UNUSED
 # images de disquettes modifiées enregistrées par floppysave.c (patches/hatari/0010) : à
 # l'ouverture de l'interface (F12) et à l'éjection, .ST et .MSA seulement
 DEFINE	+= -DFLOPPY_SAVE_HOST
+
+# sortie son choisie dans le dialogue Sound : prise casque ou HDMI seul, à 48 kHz
+# (patches/hatari/0018, hostaudio.cpp)
+DEFINE	+= -DHOST_SOUND_OUTPUT
+
+# Mega STE permis (patches/hatari/0019) : défini dans config.h selon le modèle (RASPPI)
 
 # outils de développement par le port série : commandes (reboot, etat, profil), profileur,
 # surveillant du cœur 3, mode banc (--bench-*), et les options SOUND_PROFILE et DIAG.
@@ -137,7 +143,7 @@ LDFLAGS	+= --wrap=Screen_Draw --wrap=Screen_ModeChanged --wrap=Screen_Reset --wr
 	   --wrap=Screen_SetGenConvSize --wrap=Screen_GenConvUpdate --wrap=Screen_Lock --wrap=Sound_Update --wrap=Sound_Update_VBL --wrap=Main_WaitOnVbl \
 	   --wrap=Configuration_Apply --wrap=gettimeofday --wrap=Statusbar_Update --wrap=SDLGui_SetScreen --wrap=Screen_UpdateRect --wrap=Screen_UpdateRects --wrap=Statusbar_SetHeight --wrap=Statusbar_GetHeightForSize --wrap=tmpfile --wrap=_stat --wrap=rmdir --wrap=statvfs \
 	   --wrap=File_Read --wrap=File_Save --wrap=Dialog_DoProperty --wrap=Configuration_SetDefault \
-	   --wrap=f_open --wrap=f_close --wrap=f_read --wrap=f_write --wrap=f_lseek --wrap=f_truncate --wrap=f_sync --wrap=f_opendir --wrap=f_closedir --wrap=f_readdir --wrap=f_mkdir --wrap=f_unlink --wrap=f_rename --wrap=f_stat --wrap=f_chdir --wrap=f_getcwd --wrap=Paths_GetUserHome --wrap=Floppy_IsWriteProtected \
+	   --wrap=f_open --wrap=f_close --wrap=f_read --wrap=f_write --wrap=f_lseek --wrap=f_truncate --wrap=f_sync --wrap=f_opendir --wrap=f_closedir --wrap=f_readdir --wrap=f_mkdir --wrap=f_unlink --wrap=f_rename --wrap=f_stat --wrap=f_chdir --wrap=f_getcwd --wrap=Paths_GetUserHome --wrap=Floppy_IsWriteProtected --wrap=Floppy_SetDiskFileName --wrap=SDLGui_DirConfSelect \
 	   --wrap=Paths_GetScreenShotDir --wrap=ScreenSnapShot_SaveScreen \
 	   --wrap=disk_read --wrap=disk_write --wrap=disk_ioctl \
 	   --wrap=_ZN16CBcmPropertyTags6GetTagEjPvjj --wrap=_ZN16CBcmPropertyTags7GetTagsEPvj

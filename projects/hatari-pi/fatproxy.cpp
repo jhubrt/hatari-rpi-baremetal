@@ -16,8 +16,10 @@
 // getcwd rend aussi des chemins Unix. FatFs ne sait pas faire f_stat sur la racine d'un
 // volume : on la présente comme un dossier. La racine « / » liste en plus un dossier
 // « usb » virtuel (pour remonter de la clé vers la carte et revenir), et « hd » si le support
-// du disque dur est là. /hd : écriture permise dans HDISK seulement, si ce support est distinct
-// de la clé des disquettes (HDWritable). /usb est en lecture seule pour Hatari : ouverture en écriture, suppression, création, renommage refusés
+// du disque dur est là. /hd : écriture permise dans HDISK seulement, avec le cache
+// (HDWritable) : support distinct de la clé des disquettes, ou même support si l'émulation du
+// disque dur y est active (règle de benchinfo.c : aucune disquette ni capture sur le volume du
+// disque dur ; décision de l'utilisateur, 2026-12-29). /usb est en lecture seule pour Hatari : ouverture en écriture, suppression, création, renommage refusés
 // (FR_WRITE_PROTECTED), sauf pendant l'enregistrement d'une image de disquette
 // (DiskSave_AllowWrite, disksave.c ; décision de l'utilisateur, 2026-12-16).
 //
@@ -26,7 +28,9 @@
 // disparaissent. Deux supports, donc deux FAT : le cache du disque dur ne touche pas
 // aux disquettes (décision de l'utilisateur, 2026-12-19 ; cache : diskcache.c). Rôles (AssignRoles) : le support qui
 // a un dossier HDISK à sa racine est /hd, l'autre /usb. Un seul support avec HDISK : il est à
-// la fois /usb et /hd. HDISK sur les deux : pas de /hd, erreur au journal.
+// la fois /usb et /hd ; disque dur actif : /usb n'y écrit plus rien (disquettes et captures
+// refusées en amont), sinon disque dur en lecture seule. HDISK sur les deux : pas de /hd,
+// erreur au journal.
 //
 #include "hostglue.h"
 #include "profiler.h"
@@ -103,6 +107,10 @@ static const char *const VolumeName[SUPPORTS] = {"USB:", "USB2:"};
 static volatile int s_nUSBSlot = -1;
 static volatile int s_nHDSlot = -1;
 
+// émulation du disque dur active dans /hd (FatProxy_SetHardDiskActive, après chaque
+// Configuration_Apply) ; lu par le cœur 0 seulement
+static boolean s_bHDActive;
+
 enum TVolume { VolumeSD, VolumeUSB, VolumeHD };
 
 // --wrap=Paths_GetUserHome : utilisé seulement par le bouton « Home » du sélecteur de
@@ -164,6 +172,20 @@ int FatProxy_IsHardDiskPath (const char *pPath)
 int FatProxy_HardDiskPresent (void)
 {
 	return s_nHDSlot >= 0;
+}
+
+// volume physique d'un chemin de Hatari : 0 = carte SD (volume de Hatari), 1 + numéro du
+// support USB, -1 = support absent. /usb et /hd peuvent désigner le même support.
+int FatProxy_PathVolume (const char *pPath)
+{
+	const TCHAR *pRest;
+	TVolume Volume = ParseVolume (pPath, &pRest);
+	if (Volume == VolumeSD)
+	{
+		return 0;
+	}
+	int nSlot = Volume == VolumeUSB ? s_nUSBSlot : s_nHDSlot;
+	return nSlot >= 0 ? 1 + nSlot : -1;
 }
 
 // partie du chemin FatFs après le nom de volume : "" ou "/" (suivis de '/') = racine
@@ -235,10 +257,17 @@ static boolean InFolder (const TCHAR *pFatPath, const char *pFolder)
 	return TRUE;
 }
 
+// /usb sur le support du disque dur en cache (un seul support, disque dur actif) : rien
+static boolean USBUnderCache (void)
+{
+	return s_nCacheSlot >= 0 && s_nCacheSlot == s_nUSBSlot;
+}
+
 static boolean WriteRefused (TVolume Volume, const TCHAR *pFatPath)
 {
 	return    (Volume == VolumeHD && !HDWritable (pFatPath))
-	       || (Volume == VolumeUSB && !s_bUSBWrite && !InFolder (pFatPath, CAPTURE_FOLDER));
+	       || (Volume == VolumeUSB && (USBUnderCache ()
+					   || (!s_bUSBWrite && !InFolder (pFatPath, CAPTURE_FOLDER))));
 }
 
 int FatProxy_PathWritable (const char *pPath)
@@ -792,6 +821,10 @@ int FatProxy_MakeCaptureDir (void)
 	{
 		return ENOENT;
 	}
+	if (USBUnderCache ())
+	{
+		return EROFS;
+	}
 	return ToErrno (Call ([] (void *p)
 	{
 		FRESULT Result = __real_f_mkdir (((TArgs *) p)->Path);
@@ -976,8 +1009,19 @@ void FatProxy_PollHardDisk (void)
 	}
 }
 
-// nSlot : support du disque dur s'il est distinct de la clé des disquettes, sinon -1 (avec une
-// seule FAT pour les deux, la relecture de contrôle de disksave.c lirait le cache)
+// support à mettre en cache : celui du disque dur s'il est distinct de la clé des disquettes,
+// ou s'il est le même et que l'émulation du disque dur y est active (aucune disquette ni
+// capture alors : règle de benchinfo.c) ; sinon -1 (la relecture de contrôle de disksave.c
+// lirait le cache)
+static int CacheSlot (void)
+{
+	if (s_nHDSlot < 0)
+	{
+		return -1;
+	}
+	return s_nHDSlot != s_nUSBSlot || s_bHDActive ? s_nHDSlot : -1;
+}
+
 static void SetCache (int nSlot)
 {
 	if (nSlot == s_nCacheSlot)
@@ -1068,10 +1112,23 @@ static void AssignRoles (void)
 
 	s_nUSBSlot = nUSB;
 	s_nHDSlot = nHD;
-	SetCache (nHD != nUSB ? nHD : -1);
+	SetCache (CacheSlot ());
 	CLogger::Get ()->Write (From, LogNotice, "/usb (disquettes) = %s, /hd (disque dur) = %s%s", nUSB >= 0 ? VolumeName[nUSB] : "absent",
 				nHD >= 0 ? VolumeName[nHD] : "absent",
 				nHD >= 0 && s_nCacheSlot < 0 ? ", lecture seule" : "");
+}
+
+// cœur 1, à la fin de chaque Configuration_Apply : le cache suit l'état du disque dur
+// (vidé et arrêté avant qu'une disquette puisse être insérée depuis ce support)
+void FatProxy_SetHardDiskActive (int bActive)
+{
+	struct TActive { boolean bActive; } a = {bActive != 0};
+	Call ([] (void *p)
+	{
+		s_bHDActive = ((TActive *) p)->bActive;
+		SetCache (CacheSlot ());
+		return FR_OK;
+	}, &a);
 }
 
 void FatProxy_UpdateDevices (void)

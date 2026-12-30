@@ -1,4 +1,4 @@
-# Hatari sur Raspberry Pi 3, demarrage direct (sans chargeur)
+# Hatari sur Raspberry Pi 2, 3 et 4, demarrage direct (sans chargeur)
 
 # 32 bits
 arm_64bit=0
@@ -10,12 +10,29 @@ initial_turbo=0
 disable_overscan=1
 hdmi_group=1
 hdmi_mode=16
+# Son sur HDMI (dialogue Sound de Hatari), meme si l'ecran ne l'annonce pas
+hdmi_drive=2
 
 # Demarrage plus rapide
 boot_delay=0
 disable_splash=1
-# Firmware allege (start_cd.elf) ; en cas de probleme, enlever cette ligne : start.elf est utilise
+# Firmware allege (start_cd.elf, start4cd.elf) ; en cas de probleme, enlever cette ligne :
+# start.elf / start4.elf sont utilises
 gpu_mem=16
 
+# Un noyau par modele (Pi 3 seul essaye ; Pi 2 et Pi 4 non testes)
+[pi2]
+kernel=hatari-pi2.img
+
+[pi3]
+kernel=hatari-pi3.img
+
+[pi02]
+kernel=hatari-pi3.img
+
+[pi4]
+kernel=hatari-pi4.img
+armstub=armstub7-rpi4.bin
+max_framebuffers=2
+
 [all]
-kernel=hatari.img

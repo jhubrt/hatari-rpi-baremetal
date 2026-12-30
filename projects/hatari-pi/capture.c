@@ -73,6 +73,9 @@ bool WAVFormat_OpenFile (char *pszWavFileName)
 {
 	(void) pszWavFileName;		/* nom choisi à la fin */
 
+	if (HardDiskRule_Refused (CAPTURE_DIR, "Sound capture"))
+		return false;
+
 	if (FatProxy_MakeCaptureDir () != 0)
 	{
 		Message ("Cannot write to USB drive");
@@ -147,6 +150,8 @@ const char *__wrap_Paths_GetScreenShotDir (void)
 void __wrap_ScreenSnapShot_SaveScreen (void)
 {
 	VideoCore_Wait ();			/* image complète (cœur 2) */
+	if (HardDiskRule_Refused (CAPTURE_DIR, "Screenshot"))
+		return;
 	FatProxy_MakeCaptureDir ();		/* échec : l'ouverture du fichier échouera */
 	__real_ScreenSnapShot_SaveScreen ();
 }

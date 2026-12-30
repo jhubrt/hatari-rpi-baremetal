@@ -1,0 +1,202 @@
+hatari-pi : choix de la sortie son dans le dialogue Sound (-DHOST_SOUND_OUTPUT) : prise
+casque (toutes les fréquences, 50066 Hz proposé en la choisissant) ou HDMI seul, à 48 kHz
+imposé (fréquences normalisées seulement en HDMI). Réglage nHostOutput de hatari.cfg ;
+48 kHz aussi imposé dans Configuration_Apply (ligne de commande, configuration chargée).
+Pilotes côté Pi : projects/hatari-pi/hostaudio.cpp.
+
+--- a/src/configuration.c
++++ b/src/configuration.c
+@@ -333,6 +333,9 @@
+ 	{ "nSdlAudioBufferSize", Int_Tag, &ConfigureParams.Sound.SdlAudioBufferSize },
+ 	{ "szYMCaptureFileName", String_Tag, ConfigureParams.Sound.szYMCaptureFileName },
+ 	{ "YmVolumeMixing", Int_Tag, &ConfigureParams.Sound.YmVolumeMixing },
++#ifdef HOST_SOUND_OUTPUT
++	{ "nHostOutput", Int_Tag, &ConfigureParams.Sound.nHostOutput },
++#endif
+ 	{ NULL , Error_Tag, NULL }
+ };
+ 
+@@ -833,6 +836,9 @@
+ 	                 psWorkingDir, "hatari", "wav");
+ 	ConfigureParams.Sound.SdlAudioBufferSize = 0;
+ 	ConfigureParams.Sound.YmVolumeMixing = YM_TABLE_MIXING;
++#ifdef HOST_SOUND_OUTPUT
++	ConfigureParams.Sound.nHostOutput = HOST_SOUND_JACK;
++#endif
+ 
+ 	/* Set defaults for Rom */
+ 	File_MakePathBuf(ConfigureParams.Rom.szTosImageFileName,
+@@ -911,6 +917,14 @@
+ 	CNF_SYSTEM *sys = &ConfigureParams.System;
+ 	bool changed = false;
+ 
++#ifdef HOST_SOUND_OUTPUT
++	/* HDMI audio : standard rates only, 48 kHz forced */
++	if (ConfigureParams.Sound.nHostOutput != HOST_SOUND_HDMI)
++		ConfigureParams.Sound.nHostOutput = HOST_SOUND_JACK;
++	else
++		ConfigureParams.Sound.nPlaybackFreq = HOST_SOUND_HDMI_FREQ;
++#endif
++
+ 	/* same display as RGB on ST / STE, and hidden in the Monitor dialog */
+ 	if (ConfigureParams.Screen.nMonitorType == MONITOR_TYPE_VGA)
+ 		ConfigureParams.Screen.nMonitorType = MONITOR_TYPE_RGB;
+--- a/src/gui-sdl/dlgSound.c
++++ b/src/gui-sdl/dlgSound.c
+@@ -28,10 +28,21 @@
+ #define DLGSOUND_MODEL      16
+ #define DLGSOUND_TABLE      17
+ #define DLGSOUND_LINEAR     18
++#ifdef HOST_SOUND_OUTPUT	/* rpi-baremetal : output choice, 3 more objects */
++#define DLGSOUND_JACK       20
++#define DLGSOUND_HDMI       21
++#define DLGSOUND_RECNAME    25
++#define DLGSOUND_RECBROWSE  26
++#define DLGSOUND_RECORD     27
++#define DLGSOUND_EXIT       28
++#define DY                  2	/* rows added above the capture box (taken from it) */
++#else
+ #define DLGSOUND_RECNAME    22
+ #define DLGSOUND_RECBROWSE  23
+ #define DLGSOUND_RECORD     24
+ #define DLGSOUND_EXIT       25
++#define DY                  0
++#endif
+ 
+ 
+ static char dlgRecordName[35];
+@@ -41,7 +52,7 @@
+ static SGOBJ sounddlg[] =
+ {
+ 	{ SGBOX,      0,0,  0, 0, 40,25, NULL },
+-	{ SGBOX,      0,0,  1, 1, 38,13, NULL },
++	{ SGBOX,      0,0,  1, 1, 38,13+DY, NULL },
+ 	{ SGTEXT,     0,0,  4, 2,  5,1, "SOUND" },
+ 	{ SGCHECKBOX, 0,0, 13, 2,  9,1, "_Enabled" },
+ 	SGUNUSED({ SGCHECKBOX, 0,0, 25, 2, 13,1, "Syn_chronize" }),
+@@ -62,17 +73,28 @@
+ 	{ SGRADIOBUT, 0,0, 15,12, 10,1, "_ST table" },
+ 	{ SGRADIOBUT, 0,0, 28,12,  8,1, "_Linear" },
+ 
+-	{ SGBOX,      0,0,  1,15, 38,7, NULL },
++#ifdef HOST_SOUND_OUTPUT	/* headphone jack, or HDMI only (48 kHz) */
++	{ SGTEXT,     0,0,  4,14,  7,1, "Output:" },
++	{ SGRADIOBUT, SG_EXIT,0, 13,14, 12,1, "Head_phones" },
++	{ SGRADIOBUT, SG_EXIT,0, 28,14,  6,1, "HDM_I" },
++#endif
++
++	{ SGBOX,      0,0,  1,15+DY, 38,7-DY, NULL },
+ #ifdef CAPTURE_HOST	/* rpi-baremetal : WAV only, numbered files in a fixed directory */
+-	{ SGTEXT,     0,0, 14,16, 11,1, "Capture WAV" },
++	{ SGTEXT,     0,0, 14,16+DY, 11,1, "Capture WAV" },
++#ifdef HOST_SOUND_OUTPUT	/* no room left for "File name:" (25 rows at most) */
++	{ SGTEXT,     0,0,  0, 0,  0,1, "" },
++	{ SGTEXT,     0,0,  2,17+DY, 34,1, dlgRecordName },
++#else
+ 	{ SGTEXT,     0,0,  2,17, 10,1, "File name:" },
+ 	{ SGTEXT,     0,0,  2,18, 34,1, dlgRecordName },
++#endif
+ 	{ SGTEXT,     0,0,  0, 0,  0,1, "" },
+ #else
+-	{ SGTEXT,     0,0, 13,16, 14,1, "Capture YM/WAV" },
+-	{ SGTEXT,     0,0,  2,17, 26,1, "File name (*.wav / *.ym):" },
+-	{ SGTEXT,     0,0,  2,18, 34,1, dlgRecordName },
+-	{ SGBUTTON,   0,0, 28,17,  8,1, " _Browse " },
++	{ SGTEXT,     0,0, 13,16+DY, 14,1, "Capture YM/WAV" },
++	{ SGTEXT,     0,0,  2,17+DY, 26,1, "File name (*.wav / *.ym):" },
++	{ SGTEXT,     0,0,  2,18+DY, 34,1, dlgRecordName },
++	{ SGBUTTON,   0,0, 28,17+DY,  8,1, " _Browse " },
+ #endif
+ 	{ SGBUTTON,   0,0, 12,20, 16,1, NULL }, /* text set later, see below */
+ 
+@@ -97,6 +119,22 @@
+ };
+ 
+ 
++#ifdef HOST_SOUND_OUTPUT
++/* select the radio button of one frequency (index in nSoundFreqs) */
++static void DlgSound_SelectFreq(int nFreq)
++{
++	int i;
++
++	for (i = DLGSOUND_11KHZ; i <= DLGSOUND_50KHZ; i++)
++	{
++		if (nSoundFreqs[i - DLGSOUND_11KHZ] == nFreq)
++			sounddlg[i].state |= SG_SELECTED;
++		else
++			sounddlg[i].state &= ~SG_SELECTED;
++	}
++}
++#endif
++
+ /*-----------------------------------------------------------------------*/
+ /**
+  * Show and process the sound dialog.
+@@ -143,6 +181,15 @@
+ 	else
+ 		sounddlg[DLGSOUND_LINEAR].state |= SG_SELECTED;
+ 
++#ifdef HOST_SOUND_OUTPUT
++	sounddlg[DLGSOUND_JACK].state &= ~SG_SELECTED;
++	sounddlg[DLGSOUND_HDMI].state &= ~SG_SELECTED;
++	if (ConfigureParams.Sound.nHostOutput == HOST_SOUND_HDMI)
++		sounddlg[DLGSOUND_HDMI].state |= SG_SELECTED;
++	else
++		sounddlg[DLGSOUND_JACK].state |= SG_SELECTED;
++#endif
++
+ 	File_ShrinkName(dlgRecordName, ConfigureParams.Sound.szYMCaptureFileName, sounddlg[DLGSOUND_RECNAME].w);
+ 
+ 	if ( Sound_AreWeRecording() )
+@@ -156,6 +203,14 @@
+ 		but = SDLGui_DoDialog(sounddlg);
+ 		switch (but)
+ 		{
++#ifdef HOST_SOUND_OUTPUT
++		 case DLGSOUND_JACK:	/* best quality on the jack : STE DMA rate */
++			DlgSound_SelectFreq(50066);
++			break;
++		 case DLGSOUND_HDMI:	/* the only rate offered on HDMI */
++			DlgSound_SelectFreq(HOST_SOUND_HDMI_FREQ);
++			break;
++#endif
+ 		 case DLGSOUND_RECBROWSE:                    /* Choose a new record file */
+ 			SDLGui_FileConfSelect("Capture file:", dlgRecordName,
+ 			                      ConfigureParams.Sound.szYMCaptureFileName,
+@@ -201,6 +256,16 @@
+ 		}
+ 	}
+ 
++#ifdef HOST_SOUND_OUTPUT
++	if (sounddlg[DLGSOUND_HDMI].state & SG_SELECTED)
++	{
++		ConfigureParams.Sound.nHostOutput = HOST_SOUND_HDMI;
++		ConfigureParams.Sound.nPlaybackFreq = HOST_SOUND_HDMI_FREQ;
++	}
++	else
++		ConfigureParams.Sound.nHostOutput = HOST_SOUND_JACK;
++#endif
++
+ 	if (sounddlg[DLGSOUND_MODEL].state & SG_SELECTED)
+ 		ConfigureParams.Sound.YmVolumeMixing = YM_MODEL_MIXING;
+ 	else
+--- a/src/includes/configuration.h
++++ b/src/includes/configuration.h
+@@ -75,8 +75,17 @@
+   int SdlAudioBufferSize;
+   char szYMCaptureFileName[FILENAME_MAX];
+   int YmVolumeMixing;
++#ifdef HOST_SOUND_OUTPUT
++  int nHostOutput;		/* rpi-baremetal : HOST_SOUND_JACK or HOST_SOUND_HDMI */
++#endif
+ } CNF_SOUND;
+ 
++#ifdef HOST_SOUND_OUTPUT
++#define HOST_SOUND_JACK		0	/* headphone jack (PWM), any frequency */
++#define HOST_SOUND_HDMI		1	/* HDMI only, 48 kHz */
++#define HOST_SOUND_HDMI_FREQ	48000
++#endif
++
+ 
+ 
+ /* RS232 / SCC configuration */

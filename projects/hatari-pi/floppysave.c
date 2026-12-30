@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* raisons propres à ce fichier, à la suite de DISKSAVE_* */
 #define SAVE_BOOTSECTOR		10
@@ -60,6 +61,18 @@ void __real_Configuration_SetDefault (void);
 void __wrap_Configuration_SetDefault (void);
 bool __real_Floppy_IsWriteProtected (int Drive);
 bool __wrap_Floppy_IsWriteProtected (int Drive);
+const char *__real_Floppy_SetDiskFileName (int Drive, const char *pszFileName, const char *pszZipPath);
+const char *__wrap_Floppy_SetDiskFileName (int Drive, const char *pszFileName, const char *pszZipPath);
+
+/* dialogue Floppy, raccourci clavier, ligne de commande : image sur le volume du disque dur
+ * refusée (règle des volumes, benchinfo.c) ; NULL : le nom précédent est gardé */
+const char *__wrap_Floppy_SetDiskFileName (int Drive, const char *pszFileName, const char *pszZipPath)
+{
+	if (pszFileName[0] != '\0' && strcasecmp (pszFileName, "none") != 0
+	    && HardDiskRule_Refused (pszFileName, "Floppy image"))
+		return NULL;
+	return __real_Floppy_SetDiskFileName (Drive, pszFileName, pszZipPath);
+}
 
 /* protection en écriture des disquettes activée tant que l'utilisateur ne la coupe pas ;
  * dossier du disque dur GEMDOS proposé par défaut : HDISK de son support USB. Valeurs de
@@ -75,6 +88,12 @@ void __wrap_Configuration_SetDefault (void)
 	ConfigureParams.Screen.nMonitorType = MONITOR_TYPE_TV;
 	ConfigureParams.Sound.nPlaybackFreq = 50066;
 	strcpy (ConfigureParams.Rom.szTosImageFileName, "/data/hatari/etos256uk.img");
+
+#if RASPPI == 2
+	/* Pi 2 (Cortex-A7 à 900 MHz) : 68000 sans cycle exact, sans doute nécessaire au temps
+	 * réel (non mesuré) ; réactivable dans le dialogue CPU (choix du 2026-12-29) */
+	ConfigureParams.System.bCycleExactCpu = false;
+#endif
 }
 
 /* image rangée sur le support du disque dur (/hd) : toujours protégée. Le cache de ce

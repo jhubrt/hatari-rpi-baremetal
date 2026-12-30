@@ -20,7 +20,17 @@ env:
   EMUTOS_SHA256: aadd90cf0c99925d3f2943149dd51ee4deb6015aefe22ade4a5e6c04fb6f2e9d
 
 jobs:
+  # un noyau par modèle, chacun avec son propre circle-stdlib (tools/setup.sh MODELE)
   build:
+    strategy:
+      matrix:
+        include:
+          - model: 2
+            kernel: kernel7
+          - model: 3
+            kernel: kernel8-32
+          - model: 4
+            kernel: kernel7l
     runs-on: ubuntu-latest
     container: debian:13
     timeout-minutes: 60
@@ -31,7 +41,7 @@ jobs:
       - name: Install packages
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates unzip \
+          apt-get install -y --no-install-recommends ca-certificates \
             git make gcc libc6-dev wget python3 texinfo \
             gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
 
@@ -44,7 +54,7 @@ jobs:
         run: |
           # dossier créé par un autre utilisateur que celui du conteneur
           git config --global --add safe.directory '*'
-          tools/setup.sh
+          tools/setup.sh ${{ matrix.model }}
 
       - name: Hatari
         run: |
@@ -53,10 +63,48 @@ jobs:
       - name: Check the image
         run: |
           # au-delà, le Pi s'arrête au démarrage sans message (KERNEL_MAX_SIZE, config/Config2.mk)
-          end=$(arm-none-eabi-nm projects/hatari-pi/kernel8-32.elf | awk '$3 == "_end" { print $1 }')
+          end=$(arm-none-eabi-nm projects/hatari-pi/${{ matrix.kernel }}.elf | awk '$3 == "_end" { print $1 }')
           echo "_end = 0x$end (limit 0x808000)"
           [ -n "$end" ]
           [ $((0x$end)) -le $((0x808000)) ]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-pi${{ matrix.model }}
+          path: projects/hatari-pi/${{ matrix.kernel }}.img
+          if-no-files-found: error
+
+  # une seule carte pour tous les modèles : config.txt choisit le noyau
+  sdcard:
+    needs: build
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates unzip \
+            git make wget gcc-arm-none-eabi
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Circle (firmware and Pi 4 armstub)
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init circle-stdlib
+          git -C circle-stdlib submodule update --init libs/circle
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kernel-pi*
+          path: projects/hatari-pi
+          merge-multiple: true
 
       - name: SD card contents
         run: |
@@ -66,6 +114,7 @@ jobs:
           tos=/tmp/emutos/emutos-256k-1.4
           # version britannique par défaut (50 Hz) ; les autres langues se choisissent avec F12
           tools/sdcard.sh $tos/etos256uk.img
+          for i in 2 3 4; do [ -f sdcard/hatari-pi$i.img ]; done
           cp $tos/etos256*.img sdcard/data/hatari/
           mkdir -p sdcard/licences
           cp COPYING sdcard/licences/
@@ -75,21 +124,21 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: hatari-pi3-sdcard
+          name: hatari-pi-sdcard
           path: sdcard/
           if-no-files-found: error
 
   # seule tâche qui a le droit d'écrire dans le dépôt ; elle ne compile rien
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: sdcard
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: hatari-pi3-sdcard
+          name: hatari-pi-sdcard
           path: sdcard
 
       - name: Draft release
@@ -97,9 +146,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          zip=hatari-pi3-$TAG.zip
+          zip=hatari-pi-$TAG.zip
           (cd sdcard && zip -q -r "../$zip" .)
           sha256sum "$zip" > "$zip.sha256"
           gh release create "$TAG" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
             --draft --title "$TAG" \
-            --notes "Unzip at the root of an SD card (FAT32, MBR partition table). See README.md."
+            --notes "Unzip at the root of an SD card (FAT32, MBR partition table). See README.md. One card for the Raspberry Pi 2, 3 and 4: only the Pi 3 has been tested, the Pi 2 and Pi 4 versions are untested."

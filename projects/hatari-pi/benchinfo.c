@@ -8,6 +8,16 @@
 #include <string.h>
 #include <strings.h>
 #include "configuration.h"
+#include "floppy.h"
+#include "gemdos.h"
+#include "dialog.h"
+#include "log.h"
+#include "screen.h"
+#include "str.h"
+#include "sdlgui.h"
+#include "ioMem.h"
+#include "ioMemTables.h"
+#include <stdio.h>
 
 int BenchInfo_CpuFreq (void)
 {
@@ -49,6 +59,115 @@ int BenchInfo_GetSR (void)
 void __real_Configuration_Apply (bool bReset);
 void __wrap_Configuration_Apply (bool bReset);
 
+static int s_nSoundOutput = HOST_SOUND_JACK;
+
+/* --- règle des volumes (décision de l'utilisateur, 2026-12-29) ---
+ * Le cache du disque dur GEMDOS ne doit partager sa FAT avec aucune autre écriture : le volume
+ * du disque dur n'est ni la carte SD (volume de Hatari : configuration, NVRAM), ni celui d'une
+ * disquette insérée, ni celui des captures. Disque dur sur un volume interdit : émulation du
+ * disque dur coupée, alerte ; disquette ou capture sur le volume du disque dur : refusée,
+ * alerte. Volumes : FatProxy_PathVolume (fatproxy.cpp) ; une partition par support. */
+static char s_szPendingAlert[200];		/* alerte du démarrage, montrée à la 1re image */
+
+static void RuleAlert (const char *pText)
+{
+	Log_Printf (LOG_WARN, "%s\n", pText);
+	if (sdlscrn != NULL)
+		DlgAlert_Notice (pText);
+	else
+		Str_Copy (s_szPendingAlert, pText, sizeof s_szPendingAlert);
+}
+
+void HardDiskRule_ShowPending (void)
+{
+	if (s_szPendingAlert[0] != '\0' && sdlscrn != NULL)
+	{
+		char szText[sizeof s_szPendingAlert];
+		Str_Copy (szText, s_szPendingAlert, sizeof szText);
+		s_szPendingAlert[0] = '\0';
+		DlgAlert_Notice (szText);
+	}
+}
+
+/* volume du disque dur réglé (pas seulement appliqué : le dialogue peut l'avoir changé),
+ * -1 : pas de disque dur ou support absent */
+static int HardDiskVolume (void)
+{
+	if (!ConfigureParams.HardDisk.bUseHardDiskDirectories)
+		return -1;
+	return FatProxy_PathVolume (ConfigureParams.HardDisk.szHardDiskDirectories[0]);
+}
+
+int HardDiskRule_Refused (const char *pPath, const char *pWhat)
+{
+	int nHD = HardDiskVolume ();
+	if (nHD <= 0 || FatProxy_PathVolume (pPath) != nHD)
+		return 0;
+	char szText[200];
+	snprintf (szText, sizeof szText, "%s refused:\nit is on the USB drive\nof the hard disk.",
+		  pWhat);
+	RuleAlert (szText);
+	return 1;
+}
+
+/* raison d'interdire le disque dur dans pDir, NULL : permis */
+static const char *HardDiskReason (const char *pDir)
+{
+	int nHD = FatProxy_PathVolume (pDir);
+	if (nHD == 0)
+		return "it is on the SD card\n(Hatari's own partition)";
+	for (int i = 0; nHD > 0 && i < MAX_FLOPPYDRIVES; i++)
+	{
+		const char *pFloppy = ConfigureParams.DiskImage.szDiskFileName[i];
+		if (pFloppy[0] != '\0' && FatProxy_PathVolume (pFloppy) == nHD)
+			return i == 0 ? "floppy A: is on the same USB drive"
+				      : "floppy B: is on the same USB drive";
+	}
+	return NULL;
+}
+
+/* --wrap=SDLGui_DirConfSelect : dialogue « Hard disks », dossier GEMDOS refusé dès son choix
+ * (le contrôle de CheckHardDisk reste, pour hatari.cfg et « Load config ») */
+bool __real_SDLGui_DirConfSelect (const char *title, char *dlgname, char *confname, int maxlen);
+bool __wrap_SDLGui_DirConfSelect (const char *title, char *dlgname, char *confname, int maxlen);
+bool __wrap_SDLGui_DirConfSelect (const char *title, char *dlgname, char *confname, int maxlen)
+{
+	char szOldConf[FILENAME_MAX], szOldDlg[FILENAME_MAX];
+	Str_Copy (szOldConf, confname, sizeof szOldConf);
+	Str_Copy (szOldDlg, dlgname, sizeof szOldDlg);
+	if (!__real_SDLGui_DirConfSelect (title, dlgname, confname, maxlen))
+		return false;
+	if (confname != ConfigureParams.HardDisk.szHardDiskDirectories[0])
+		return true;
+	const char *pReason = HardDiskReason (confname);
+	if (pReason == NULL)
+		return true;
+	strcpy (confname, szOldConf);		/* même tampons, même longueur qu'avant */
+	strcpy (dlgname, szOldDlg);
+	char szText[200];
+	snprintf (szText, sizeof szText, "Hard disk folder refused:\n%s.", pReason);
+	RuleAlert (szText);
+	return false;
+}
+
+/* avant chaque Configuration_Apply : au démarrage (hatari.cfg) et à la fermeture de
+ * l'interface. Les disquettes l'emportent : c'est le disque dur qui est coupé */
+static void CheckHardDisk (void)
+{
+	if (!ConfigureParams.HardDisk.bUseHardDiskDirectories)
+		return;
+	const char *pReason = HardDiskReason (ConfigureParams.HardDisk.szHardDiskDirectories[0]);
+	if (pReason == NULL)
+		return;
+
+	ConfigureParams.HardDisk.bUseHardDiskDirectories = false;
+	if (GEMDOS_EMU_ON)
+		GemDOS_UnInitDrives ();		/* configuration rechargée : lecteurs encore montés */
+	char szText[200];
+	snprintf (szText, sizeof szText, "Hard disk disabled:\n%s.", pReason);
+	RuleAlert (szText);
+}
+
 void __wrap_Configuration_Apply (bool bReset)
 {
 	ConfigureParams.Screen.bUseSdlRenderer = false;
@@ -86,6 +205,8 @@ void __wrap_Configuration_Apply (bool bReset)
 		memcpy (pHD, "/hd", 3);
 	}
 
+	CheckHardDisk ();
+
 	/* l'interface doit toujours rester accessible : F12 remis si aucun raccourci ne l'ouvre
 	 * (hatari.cfg sauvé avant le 2026-12-14 : tous les raccourcis vides) */
 	if (ConfigureParams.Shortcut.withoutModifier[SHORTCUT_OPTIONS] == 0
@@ -93,8 +214,37 @@ void __wrap_Configuration_Apply (bool bReset)
 		ConfigureParams.Shortcut.withoutModifier[SHORTCUT_OPTIONS] = SDLK_F12;
 	__real_Configuration_Apply (bReset);
 
+	/* cache et écriture du disque dur (fatproxy.cpp) : actifs sur un support partagé avec /usb
+	 * seulement si l'émulation y est active, donc sans disquette ni capture (CheckHardDisk) */
+	FatProxy_SetHardDiskActive (ConfigureParams.HardDisk.bUseHardDiskDirectories
+				    && FatProxy_IsHardDiskPath (ConfigureParams.HardDisk.szHardDiskDirectories[0]));
+
 	/* moniteur : RGB et VGA, lignes doublées ; TV, une ligne sur deux assombrie */
 	SdlFake_SetLineMode (ConfigureParams.Screen.nMonitorType != MONITOR_TYPE_TV);
+
+	/* sortie son appliquée (pas celle en cours de choix dans le dialogue), lue par le
+	 * cœur 0 (hostaudio.cpp) ; 48 kHz imposé en HDMI par Configuration_Apply (patch 0018) */
+	__atomic_store_n (&s_nSoundOutput, ConfigureParams.Sound.nHostOutput, __ATOMIC_RELEASE);
+}
+
+/* commande série « megaste 8|16|16c » (DEV_TOOLS) : comme un programme qui écrit $ff8e21
+ * (bit 1 : 16 MHz, bit 0 : cache) ; Mega STE seulement. EmuTOS 1.4 reste à 8 MHz seul */
+void BenchInfo_SetMegaSteCtrl (int nValue)
+{
+	if (ConfigureParams.System.nMachineType != MACHINE_MEGA_STE)
+	{
+		Log_Printf (LOG_WARN, "megaste: not a Mega STE\n");
+		return;
+	}
+	IoMem_WriteByte (0xff8e21, (uint8_t) nValue);
+	IoMemTabMegaSTE_CacheCpuCtrl_WriteByte ();
+	Log_Printf (LOG_WARN, "megaste: $ff8e21 = %02x, CPU %d MHz\n", IoMem_ReadByte (0xff8e21),
+		    ConfigureParams.System.nCpuFreq);
+}
+
+int BenchInfo_SoundOutput (void)
+{
+	return __atomic_load_n (&s_nSoundOutput, __ATOMIC_ACQUIRE);
 }
 
 int BenchInfo_FastForward (void)

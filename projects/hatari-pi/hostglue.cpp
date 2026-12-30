@@ -78,6 +78,10 @@ extern "C"
 
 static const char From[] = "bench";
 
+#ifdef DEV_TOOLS
+static int g_nMegaSteRequest;		// commande série « megaste » (cœur 0 → cœur 1), 0 : aucune
+#endif
+
 #define ARGS_FILE	"SD:/data/hatari/args.txt"
 #define MAX_ARGS	64
 #define MAX_ARGS_TEXT	2048
@@ -310,6 +314,12 @@ void HostCore0_Poll (void)
 				{
 					Profiler_Command (Line + 6, PROFILER_CORE (1));
 				}
+				else if (strcmp (Line, "megaste 8") == 0 || strcmp (Line, "megaste 16") == 0
+					 || strcmp (Line, "megaste 16c") == 0)
+				{
+					// $ff8e21 : bit 1 = 16 MHz, bit 0 = cache ; écrit par le cœur 1
+					g_nMegaSteRequest = 0x100 | (Line[8] == '8' ? 0 : Line[10] == 'c' ? 3 : 2);
+				}
 #ifdef DIAG_TRACE
 				else if (Diag_Command (Line))
 				{
@@ -319,7 +329,8 @@ void HostCore0_Poll (void)
 				{
 					CLogger::Get ()->Write (From, LogNotice, "serie: commande inconnue « %s »"
 								" (reboot, reboot force, etat,"
-								" profil [cœurs] [secondes])", Line);
+								" profil [cœurs] [secondes],"
+								" megaste 8|16|16c)", Line);
 				}
 				nLen = 0;
 			}
@@ -718,6 +729,7 @@ static void PCPrintAndClear (void)
 }
 #endif	// DEV_TOOLS
 
+#ifdef DEV_TOOLS
 // fréquence réellement mesurée par le firmware (pas celle demandée), température et état
 // de bridage (PROPTAG_GET_THROTTLED : bit 0 sous-tension, 1 fréquence plafonnée, 2 bridé,
 // 3 limite douce de température ; bits 16-19 : mêmes états survenus depuis le démarrage)
@@ -736,6 +748,7 @@ static void LogClock (void)
 				" bridage 0x%05X%s", nMeasured, CCPUThrottle::Get ()->GetTemperature (),
 				nThrottled, nThrottled & 0x50005 ? " (sous-tension ou bridé !)" : "");
 }
+#endif
 
 static void SetBlockSpeed (void)
 {
@@ -816,6 +829,14 @@ void __wrap_Main_WaitOnVbl (void)
 		FloppySave_All (0);
 		g_bFloppySaveRequest = 0;
 	}
+	HardDiskRule_ShowPending ();		// alerte de la règle des volumes, au démarrage
+#ifdef DEV_TOOLS
+	int nMegaSte = __atomic_exchange_n (&g_nMegaSteRequest, 0, __ATOMIC_ACQ_REL);
+	if (nMegaSte != 0)
+	{
+		BenchInfo_SetMegaSteCtrl (nMegaSte & 0xFF);	// commande série « megaste »
+	}
+#endif
 
 #ifdef DIAG_TRACE
 	Diag_Frame ();
@@ -880,17 +901,18 @@ void __wrap_Main_WaitOnVbl (void)
 
 	if (s_bMeasuring && !Profiler_IsDumping () && ++s_nVBLs % s_nBlockVBLs == 0)
 	{
+		// mesures périodiques au journal : version de développement seulement (version
+		// publique : démarrage et événements seulement, choix de l'utilisateur du 2026-12-30)
+#ifdef DEV_TOOLS
 		char Title[32];
 		snprintf (Title, sizeof Title, "bloc %2u %2dMHz%s", s_nBlock, BenchInfo_CpuFreq (),
 			  BenchInfo_CycleExact () ? " CE" : "");
 		s_Block.Print (Title, s_nBlockMHz);
-#ifdef DEV_TOOLS
 		if (s_bBench)
 		{
 			PCPrintAndClear ();
 		}
 		else
-#endif
 		{
 			CLogger::Get ()->Write (From, LogNotice, "   période entre VBL : %u à %u us"
 						" (cœur %u)", s_nPeriodMin, s_nPeriodMax,
@@ -909,7 +931,6 @@ void __wrap_Main_WaitOnVbl (void)
 						" d'image, demande au firmware %u/%u us", s_nVideoBuffers,
 						BenchInfo_UseVsync () ? "oui" : "non", nShows,
 						nShows ? s_nShowSum / nShows : 0, s_nShowMax);
-			s_nShowSum = s_nShowMax = s_nShowCount = 0;
 			unsigned nLevel, nUnder, nDrop, nRep, nOver;
 			HostAudio_Stats (&nLevel, &nUnder, &nDrop, &nRep, &nOver);
 			CLogger::Get ()->Write (From, LogNotice, "   son : anneau %u, trous %u, retirés %u,"
@@ -923,6 +944,8 @@ void __wrap_Main_WaitOnVbl (void)
 						nRenderSum / s_nBlockVBLs, nRenderMax, nSoundWait);
 #endif
 		}
+#endif	// DEV_TOOLS
+		s_nShowSum = s_nShowMax = s_nShowCount = 0;
 		s_nPeriodMin = ~0u;
 		s_nPeriodMax = 0;
 

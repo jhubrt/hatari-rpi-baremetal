@@ -26,3 +26,4 @@
 /* newlib déclare struct utimbuf (sys/utime.h) mais pas utime() : fournie par hostglue.c */
 struct utimbuf;
 int utime (const char *path, const struct utimbuf *times);
+
